@@ -288,10 +288,11 @@ Semua probabilitas dihitung di TypeScript, tidak oleh LLM. Semua konstanta (koef
 - Tautan ke Google Form anonim yang terhubung ke Google Sheets (tanpa endpoint /api/report di MVP): jalur, prodi, rentang skor/nilai, hasil (lolos/tidak). Tanpa nama, kontak, atau sekolah.
 - Digunakan sebagai sanity check proxy. Offset per prodi baru diterapkan jika `n_laporan >= 10` untuk prodi itu.
 
-### F8 & F9 (Pasca-Validasi Fake-Door — lihat `docs/rencana_fitur_berbayar.md`)
+### F8 & F9 (Terimplementasi — Tahap 4–7 v4)
 
-- **F8 (Premium, menunggu validasi):** Tabel hingga 10 alternatif (5 rumpun Pilihan 1 + 5 rumpun Pilihan 2, tanpa duplikat) + target skor 60/75/90% dengan catatan batas skala `acuan_dibatasi` dan "Di luar skala". Target skor 75% untuk Pilihan 1 & 2 SNBT sudah tersedia gratis di kartu hasil.
-- **F9 (Premium, menunggu validasi):** Simulator susunan pilihan berbasis rentang `max(P1, P2)` sampai `1 - (1-P1)(1-P2)` beserta keterangan asumsi (bukan probabilitas terkalibrasi).
+- **F8 (`recommendPremiumAlternatives` + `PremiumTable`):** Tabel hingga 10 alternatif (5 rumpun Pilihan 1 + 5 rumpun Pilihan 2, tanpa duplikat, invarian terhadap penukaran urutan) + target skor 60/75/90% untuk SNBT dengan catatan batas skala `acuan_dibatasi` dan "Di luar skala", filter kota/PTN, serta tren peminat (`tren_peminat`). Target skor 75% untuk Pilihan 1 & 2 SNBT tetap tersedia gratis di kartu hasil.
+- **F9 (`calculateCombinedChanceRange` + `ChoiceSimulator`):** Simulator susunan pilihan berbasis rentang `max(P1, P2)` sampai `1 - (1-P1)(1-P2)` beserta keterangan asumsi (bukan probabilitas terkalibrasi, menukar urutan tidak mengubah peluang total).
+- **Sistem Kode Atomik (`src/lib/access.ts`, `scripts/generate_codes.mjs`), Halaman `/syarat`, & Promo (`/api/redeem`):** kode acak ≥10 karakter Crockford Base32 disimpan sebagai SHA-256 hash di Redis dengan aktivasi atomik `SET NX`, penguncian susunan tanpa urutan (`sekali_cek`), pemesanan kuota AI atomik (Lua `EVAL` + refund), rate limit percobaan gagal, fallback model `429` & kuota harian global Gemini, serta promo launching (`free_promo` -> kode pribadi `L-...`) dan diskon mitra (`partner_discount`). `APP_CONFIG.paywall.isBetaMode` tetap `true` sampai pemilik mengisi identitas penjual `[ISI]` di `app.config.ts` dan mengonfirmasi kewajiban hukum.
 
 ### Prinsip Netralitas (berlaku sejak sekarang)
 

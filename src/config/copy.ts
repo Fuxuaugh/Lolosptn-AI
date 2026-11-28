@@ -37,6 +37,7 @@ export const copy = {
       keunggulan: "Keunggulan",
       kalkulator: "Kalkulator",
       faq: "FAQ",
+      syarat: "Syarat Pembelian",
     },
     cta: "Cek Peluang",
   },
@@ -109,10 +110,12 @@ export const copy = {
     emptyStateTitle: "Siap Menghitung Peluangmu?",
     emptyStateBody:
       "Isi Pilihan 1 (dan Pilihan 2 opsional) beserta skor UTBK atau nilai rapormu di samping, lalu klik \"Hitung Peluang Saya\". Kartu hasil siap screenshot akan langsung muncul di sini.",
-    detailTabsLabel: "Detail analisis gratis",
+    detailTabsLabel: "Detail analisis",
     detailTabs: {
       insights: "Ringkasan & 3 Alternatif (Gratis)",
       tren: "Tren Peminat vs Daya Tampung",
+      premiumTable: "10 Alternatif & Target",
+      simulator: "Simulator (Rentang)",
     },
   },
 
@@ -334,14 +337,14 @@ export const copy = {
   },
 
   paywall: {
-    lockedTitle: "Fitur Premium & Beta",
+    lockedTitle: "Buka Fitur Lanjutan & Strategi AI",
     lockedBody:
-      "Buka analisis Strategi Pilihan AI personal dan lihat fitur lanjutan yang sedang kami siapkan.",
-    unlockButton: "Buka Strategi AI (Beta)",
-    modalTitle: "Buka Strategi Pilihan AI",
-    step1: "1. Ikuti petunjuk akses yang tersedia di bawah.",
-    step2: "2. Hubungi admin via WhatsApp jika perlu bantuan.",
-    step3: "3. Masukkan kode akses yang kamu terima.",
+      "Bandingkan hingga 10 prodi serumpun, target skor 60/75/90%, simulator susunan pilihan, dan Strategi Pilihan AI.",
+    unlockButton: "Buka Analisis Lengkap (Mulai Rp5.000)",
+    modalTitle: "Buka Analisis Lengkap",
+    step1: "1. Pilih paket di bawah, scan QRIS, lalu bayar sesuai nominal.",
+    step2: "2. Kirim bukti transfer ke admin via WhatsApp untuk menerima kode akses.",
+    step3: "3. Masukkan kode akses atau kode promo yang kamu miliki.",
     beta: {
       headerTitle: "FITUR PREMIUM & BETA",
       headerChip: "Beta & Uji Minat",
@@ -352,12 +355,12 @@ export const copy = {
       aiCardTitle: "Strategi Pilihan AI",
       aiCardBadge: "Beta Gratis",
       aiCardBody:
-        "Narasi strategi personal dari AI untuk mengevaluasi susunan pilihanmu. Selama masa Beta, kamu bisa membukanya gratis dengan mengisi kuesioner 1 menit.",
+        "Narasi strategi personal dari AI untuk mengevaluasi susunan pilihanmu. Selama masa Beta, kamu bisa membukanya gratis dengan mengisi kuesioner 1 menit — atau masukkan kode akses / kode promo bila sudah punya.",
       step1:
         "1. Isi kuesioner 1 menit berikut untuk mendapatkan kode akses di pesan konfirmasi setelah submit.",
       questionnaireButton: "Isi Kuesioner 1 Menit & Ambil Kode Beta AI",
       step2:
-        "2. Masukkan kode akses yang muncul di pesan konfirmasi kuesioner di bawah ini.",
+        "2. Masukkan kode akses atau kode promo di bawah ini.",
     },
     fakeDoor: {
       sectionTitle: "Fitur Lanjutan (Segera Hadir)",
@@ -385,28 +388,198 @@ export const copy = {
       modalCta: "Isi Kuesioner 1 Menit",
     },
     qrisAlt: "Kode QRIS pembayaran",
-    qrisPlaceholderTitle: "Pembayaran Belum Dibuka",
-    qrisPlaceholderNote: "Saat ini dalam masa Beta & uji minat",
-    whatsappButton: "Hubungi WhatsApp Admin",
-    codeLabel: "Kode akses Beta AI",
-    codePlaceholder: "Masukkan kode akses Beta…",
-    codeHelper: "Kode akses hanya disimpan di memori halaman selama sesi ini.",
-    codeRequired: "Masukkan kode akses terlebih dahulu.",
-    codeSubmit: "Buka Strategi AI",
-    submitting: "Memverifikasi kode & menyiapkan strategi AI…",
+    qrisPlaceholderTitle: "Placeholder QRIS Pembayaran",
+    qrisPlaceholderNote: "Ganti dengan gambar QRIS asli di public/qris.png",
+    whatsappButton: "Konfirmasi via WhatsApp Admin",
+    codeLabel: "Kode akses / kode promo",
+    codePlaceholder: "Masukkan kode akses atau promo…",
+    codeHelper:
+      "Kode akses hanya disimpan di memori halaman selama sesi ini (tidak disimpan ke localStorage).",
+    codeRequired: "Masukkan kode akses atau kode promo terlebih dahulu.",
+    codeSubmit: "Buka Analisis",
+    submitting: "Memverifikasi kode & menyiapkan fitur…",
     screenshotReminderTitle: "Pengingat",
     screenshotReminder:
       "Simpan atau screenshot hasil strategi AI ini sebelum menutup halaman.",
     unlockedTitle: "Strategi Pilihan AI",
-    cachedBadge: "Dimuat dari cache (kuota kode tidak berkurang)",
+    cachedBadge: "Dimuat dari cache (kuota AI kode tidak berkurang)",
     alternativesTitle: "Rekomendasi Prodi Alternatif Serumpun",
     alternativesSubtitle:
       "Pilihan prodi di rumpun yang sama dengan Pilihan 1 yang paling realistis untuk posisimu.",
     aiTitle: "Strategi dari AI",
-    aiChip: "Beta • Strategi AI",
+    aiChip: "Strategi Pilihan AI",
     aiSubtitle: "Narasi strategi personal berdasarkan angka hasil perhitunganmu.",
     refScoreShort: (jalur: "snbt" | "snbp", value: number) =>
       jalur === "snbt" ? `Skor acuan: ${value}` : `Nilai acuan: ${value}`,
+  },
+
+  packages: {
+    title: "Pilih Paket Uji",
+    subtitle:
+      "Sekali bayar, bukan langganan. Tanpa perlu ikut bimbel atau tryout berbayar tertentu.",
+    deliveryTitle: "Pengiriman kode manual via WhatsApp",
+    deliveryNotice:
+      "Perhitungan instan. Kode akses dikirim admin lewat WhatsApp setelah pembayaran dicek.",
+    deliveryEstimateLabel: "Estimasi kirim:",
+    serviceHoursLabel: "Jam layanan:",
+    syaratLinkLabel: "Baca Syarat Pembelian",
+    items: [
+      {
+        key: "sekali_cek" as const,
+        name: "Sekali Cek",
+        priceLabel: "Rp5.000",
+        badge: "Uji 1 Susunan",
+        description:
+          "10 alternatif + target 60/75/90% + simulator untuk 1 susunan pilihan (skor bebas diubah), 1x saran AI, aktif 7 hari.",
+      },
+      {
+        key: "strategi" as const,
+        name: "Paket Strategi",
+        priceLabel: "Rp9.900",
+        badge: "Paling Hemat",
+        description:
+          "Susunan pilihan bebas selama 7 hari, 10 alternatif + target + simulator, dan 3x saran AI sesuai permintaan.",
+      },
+      {
+        key: "barengan" as const,
+        name: "Barengan (3 Kode)",
+        priceLabel: "Rp20.000",
+        badge: "Patungan",
+        description:
+          "3 kode Paket Strategi terpisah (masing-masing aktif 7 hari + 3x saran AI) untuk dipakai bersama teman.",
+      },
+    ],
+  },
+
+  premium: {
+    packageLabels: {
+      sekali_cek: "Sekali Cek",
+      strategi: "Paket Strategi",
+      barengan: "Paket Strategi (Barengan)",
+      promo: "Promo Peluncuran",
+    },
+    aiRemainingBadge: (remaining: number, limit: number) =>
+      `Sisa jatah AI: ${remaining}/${limit}`,
+    expiresLabel: (dateStr: string) => `Aktif hingga ${dateStr}`,
+    arrangementLockedBanner:
+      "Kode Sekali Cek aktif dan terkunci pada susunan pilihan pertamamu (ubah skor & tukar urutan diperbolehkan).",
+    askAiButton: "Minta Saran AI untuk Susunan Ini",
+    askingAi: "Menyiapkan Strategi AI…",
+    aiReadyIdleBody:
+      "Tabel 10 alternatif dan simulator susunan di bawah sudah terbuka dan tidak memotong jatah AI. Klik tombol di bawah hanya saat kamu butuh narasi Strategi AI untuk susunan ini.",
+    aiExhaustedNote:
+      "Jatah saran AI untuk kode ini sudah habis. Simulasi deterministik (10 alternatif, target skor, dan simulator) tetap bisa dipakai selama masa aktif kode.",
+    partnerBadge: "Kerja sama",
+    partnerNeutralityNote: (partnerName: string) =>
+      `Kode ini bagian dari kerja sama dengan ${partnerName}. Sesuai prinsip netralitas, angka peluang, skor target, dan urutan alternatif tidak dipengaruhi mitra.`,
+    promoRedeemedTitle: "Kode Promo Berhasil Ditukar",
+    promoRedeemedBody: (code: string, days: number, aiQuota: number) =>
+      `Kode akses pribadimu (${code}) aktif ${days} hari sejak pemakaian pertama dengan jatah ${aiQuota}x saran AI. Catat kode ini jika ingin dipakai lagi nanti.`,
+    partnerDiscountTitle: (partnerName: string) =>
+      `Diskon Mitra: ${partnerName}`,
+    partnerDiscountBody: (priceIdr: number, promoCode: string) =>
+      `Harga khusus mitra: Rp${priceIdr.toLocaleString("id-ID")}. Konfirmasi lewat WhatsApp dengan menyertakan kode ${promoCode} agar admin mengirim kode akses.`,
+    partnerDiscountWaButton: "Klaim Diskon via WhatsApp Admin",
+
+    table: {
+      title: "Tabel 10 Alternatif Serumpun & Target Skor",
+      subtitle:
+        "Menggabungkan hingga 5 prodi dari rumpun Pilihan 1 dan 5 dari rumpun Pilihan 2 (atau 10 jika serumpun/1 pilihan), tanpa duplikat.",
+      filterKotaLabel: "Filter Kota/Kab",
+      filterKotaAll: "Semua Kota",
+      filterPtnLabel: "Filter PTN",
+      filterPtnAll: "Semua PTN",
+      targetProbLabel: "Tingkat peluang target (SNBT)",
+      colProdi: "Prodi & PTN",
+      colPeluang: "Peluang Saat Ini",
+      colTarget: (prob: number) => `Target ${prob}%`,
+      colTren: "Tren Peminat",
+      colStatus: "Status",
+      trendDown: (pct: number, y1: number, y2: number) =>
+        `Peminat turun ${Math.abs(pct)}% (${y1}→${y2})`,
+      trendUp: (pct: number, y1: number, y2: number) =>
+        `Peminat naik ${pct}% (${y1}→${y2})`,
+      trendFlat: (y1: number, y2: number) =>
+        `Peminat stabil (${y1}→${y2})`,
+      trendEmpty: "Data tren < 2 tahun",
+      snbpNote:
+        "Pada jalur SNBP, kolom target skor tidak ditampilkan karena selisih poin komposit kecil, rapor semester 1–5 sudah tetap, dan model SNBP belum terkalibrasi. Gunakan peluang & status sebagai gambaran arah.",
+      outOfScale: "Di luar skala (> 1000)",
+      alreadyMet: (score: string) => `${score} (Tercapai)`,
+      needMore: (score: string, gap: string) => `${score} (+${gap})`,
+      clampHigh: (max: number) => `Acuan dibatasi ${max} (bisa lebih ketat)`,
+      clampLow: (min: number) => `Acuan dibatasi ${min} (bisa lebih rendah)`,
+      emptyFilter: "Tidak ada prodi yang cocok dengan filter kota/PTN terpilih.",
+      emptyAll:
+        "Belum ada alternatif berstatus Aman atau Moderat di rumpun pilihanmu.",
+    },
+
+    simulator: {
+      title: "Simulator Susunan Pilihan (Rentang)",
+      subtitle:
+        "Bandingkan estimasi rentang peluang lolos minimal satu pilihan jika salah satu pilihan diganti prodi alternatif.",
+      assumptionTitle: "Penting: Asumsi Rentang Peluang Gabungan",
+      assumptionBody:
+        "Batas bawah (max(P1, P2)) memakai asumsi tumpang tindih maksimal karena kedua pilihan dinilai dari skor yang sama. Batas atas (1 − (1−P1)(1−P2)) memakai asumsi independen yang terlalu optimistis. Angka ini BUKAN probabilitas terkalibrasi.",
+      noOrderChangeNote:
+        "Menukar urutan Pilihan 1 dan Pilihan 2 tidak mengubah peluang total — urutan hanya menentukan prodi mana yang kamu peroleh jika memenuhi keduanya. Taruh prodi yang paling kamu inginkan di Pilihan 1.",
+      juknis2027Note:
+        "Catatan: Ketentuan jumlah dan kombinasi pilihan SNPMB 2027 wajib dicek ulang pada juknis resmi SNPMB sebelum mendaftar.",
+      currentLabel: "Susunanmu saat ini",
+      singleChoiceNote: "Baru 1 pilihan terisi",
+      slotModeLabel: "Simulasikan penggantian",
+      replaceP2: "Ganti Pilihan 2",
+      replaceP1: "Ganti Pilihan 1",
+      selectAltLabel: "Pilih prodi pengganti (dari 10 alternatif)",
+      beforeLabel: "Rentang Sebelum",
+      afterLabel: "Rentang Sesudah",
+      rangeValue: (low: string, high: string) => `${low}% – ${high}%`,
+      singleValue: (val: string) => `${val}%`,
+      emptyAlts:
+        "Belum ada alternatif serumpun yang bisa disimulasikan untuk skor dan pilihan saat ini.",
+    },
+  },
+
+  syarat: {
+    metaTitle: "Syarat Pembelian & Ketentuan Layanan — LolosPTN.AI",
+    metaDescription:
+      "Ketentuan pembelian kode akses, identitas pengelola, batasan estimasi statistik, privasi zero-PII, dan kebijakan kode bermasalah di LolosPTN.AI.",
+    eyebrow: "KETENTUAN & TRANSPARANSI",
+    title: "Syarat Pembelian & Ketentuan Layanan",
+    subtitle:
+      "Ringkasan ketentuan produk digital LolosPTN.AI yang disusun singkat dan jelas untuk pelajar maupun orang tua/wali.",
+    backToCalc: "Kembali ke Kalkulator",
+    sections: [
+      {
+        title: "1. Identitas Pengelola & Kontak",
+        items: [
+          "Pengelola: [seller.name]",
+          "Email: [seller.email]",
+          "WhatsApp Admin: [seller.whatsappDisplay]",
+          "Jam layanan konfirmasi kode: [seller.serviceHours]",
+        ],
+      },
+      {
+        title: "2. Apa yang Kamu Beli",
+        body: "Kamu membeli kode akses sementara untuk fitur lanjutan LolosPTN.AI (tabel hingga 10 alternatif + target skor 60/75/90%, simulator susunan pilihan berbasis rentang, dan kuota saran AI sesuai paket). Masa aktif dihitung sejak kode pertama kali dipakai, bukan sejak tanggal pembuatan.",
+      },
+      {
+        title: "3. Estimasi Statistik, Bukan Jaminan Kelulusan",
+        body: "SNPMB tidak merilis passing grade resmi maupun data hasil seleksi per individu. Seluruh angka di LolosPTN.AI adalah estimasi statistik berbasis data historis daya tampung dan peminat SNPMB (dan model SNBP belum terkalibrasi), digunakan hanya sebagai alat bantu keputusan.",
+      },
+      {
+        title: "4. Pengiriman Kode & Kebijakan Kode Bermasalah",
+        body: "Perhitungan di situs berlangsung instan, sedangkan pengiriman kode setelah transfer dilakukan manual oleh admin melalui WhatsApp pada jam layanan. Jika kode gagal dipakai karena kendala sistem: langkah pertama adalah pemberian kode pengganti; jika kode tidak terkirim melewati estimasi waktu atau tetap tidak dapat digunakan, pembeli berhak atas pengembalian dana penuh.",
+      },
+      {
+        title: "5. Pembeli di Bawah 18 Tahun & Privasi",
+        body: "Sebagian besar pengguna adalah siswa SMA/sederajat. Jika kamu berusia di bawah 18 tahun, mintalah izin dan persetujuan orang tua atau wali sebelum melakukan pembayaran. LolosPTN.AI tidak mengumpulkan nama, NISN, email, maupun asal sekolah di dalam aplikasi (zero PII).",
+      },
+      {
+        title: "6. Netralitas Mitra",
+        body: "Jika kamu menggunakan kode promo dari mitra pendidikan, konten promo diberi label 'Kerja sama'. Pihak mitra tidak dapat memengaruhi angka peluang, skor target, urutan alternatif, maupun isi saran AI.",
+      },
+    ],
   },
 
   faq: {
@@ -483,8 +656,15 @@ export const copy = {
     badRequest: "Data input tidak valid. Periksa kembali isianmu.",
     network: "Koneksi bermasalah. Periksa internetmu lalu coba lagi.",
     datasetLoad: "Gagal memuat data PTN. Muat ulang halaman untuk mencoba lagi.",
-    invalidCode: "Kode akses tidak valid.",
-    codeExhausted: "Kode akses sudah mencapai batas pemakaian.",
+    invalidCode: "Kode akses atau kode promo tidak valid.",
+    codeExpired: "Masa berlaku kode akses ini sudah berakhir.",
+    arrangementLocked:
+      "Kode Sekali Cek terkunci pada susunan pilihan pertamamu. Ubah skor diperbolehkan, tetapi mengganti prodi/jalur membutuhkan kode baru.",
+    codeExhausted: "Jatah saran AI untuk kode akses ini sudah habis.",
+    promoNotFound: "Kode promo tidak ditemukan.",
+    promoEnded: "Masa berlaku promo atau kuotanya sudah habis.",
+    promoRateLimited:
+      "Kamu baru saja mengklaim promo ini atau terlalu banyak percobaan. Coba lagi nanti.",
     rateLimited: "Terlalu banyak permintaan. Coba lagi beberapa menit lagi.",
     retry: "Coba Lagi",
   },

@@ -309,6 +309,25 @@ def kota_ptn(ptn: dict) -> str:
     return ""
 
 
+def hitung_tren_peminat(historis: list[dict]) -> dict | None:
+    """Hitung persentase perubahan peminat dari tahun terawal ke tahun terbaru di historis."""
+    if not historis or len(historis) < 2:
+        return None
+    urut = sorted(historis, key=lambda h: h["tahun"])
+    awal = urut[0]
+    akhir = urut[-1]
+    peminat_awal = awal.get("peminat") or 0
+    peminat_akhir = akhir.get("peminat") or 0
+    if peminat_awal <= 0:
+        return None
+    persen = round((peminat_akhir - peminat_awal) / peminat_awal * 100, 1)
+    return {
+        "persen": persen,
+        "tahun_awal": int(awal["tahun"]),
+        "tahun_akhir": int(akhir["tahun"]),
+    }
+
+
 def index_item(ptn_obj: dict, prodi: dict) -> dict:
     def ringkas(j: dict, key: str) -> dict:
         if not j.get("tersedia"):
@@ -318,11 +337,13 @@ def index_item(ptn_obj: dict, prodi: dict) -> dict:
             key: j[key],
             "jumlah_tahun_histori": len(j["historis"]),
             "acuan_dibatasi": j.get("acuan_dibatasi"),
+            "tren_peminat": hitung_tren_peminat(j["historis"]),
         }
 
     return {
         "id_ptn": ptn_obj["id_ptn"],
         "nama_ptn": ptn_obj["nama_ptn"],
+        "kota": ptn_obj.get("kota", ""),
         "kode_prodi": prodi["kode_prodi"],
         "nama": prodi["nama"],
         "jenjang": prodi["jenjang"],

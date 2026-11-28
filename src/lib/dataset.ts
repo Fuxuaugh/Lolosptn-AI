@@ -14,6 +14,12 @@ import type { Jalur } from "@/config/app.config";
 
 export type AcuanDibatasi = "atas" | "bawah" | null;
 
+export interface TrenPeminat {
+  persen: number;
+  tahun_awal: number;
+  tahun_akhir: number;
+}
+
 export interface JalurUnavailable {
   tersedia: false;
 }
@@ -23,6 +29,7 @@ export interface IndexSnbtAvailable {
   skor_acuan: number;
   jumlah_tahun_histori: number;
   acuan_dibatasi?: AcuanDibatasi;
+  tren_peminat?: TrenPeminat | null;
 }
 
 export interface IndexSnbpAvailable {
@@ -30,6 +37,7 @@ export interface IndexSnbpAvailable {
   rapor_acuan: number;
   jumlah_tahun_histori: number;
   acuan_dibatasi?: AcuanDibatasi;
+  tren_peminat?: TrenPeminat | null;
 }
 
 export type IndexSnbt = IndexSnbtAvailable | JalurUnavailable;
@@ -38,6 +46,7 @@ export type IndexSnbp = IndexSnbpAvailable | JalurUnavailable;
 export interface ProdiIndexItem {
   id_ptn: number;
   nama_ptn: string;
+  kota?: string;
   kode_prodi: string;
   nama: string;
   jenjang: string;

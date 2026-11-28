@@ -206,5 +206,49 @@ class TestMerge(unittest.TestCase):
         self.assertEqual(a["kuota_terbaru"], 999)
 
 
+class TestTrenDanIndex(unittest.TestCase):
+    def test_tren_peminat_naik_turun_dan_kurang_dari_2_tahun(self):
+        turun = s.hitung_tren_peminat(HIST_INF)
+        self.assertEqual(turun["tahun_awal"], 2023)
+        self.assertEqual(turun["tahun_akhir"], 2025)
+        self.assertEqual(turun["persen"], round((742 - 1011) / 1011 * 100, 1))
+
+        naik = s.hitung_tren_peminat([
+            {"tahun": 2025, "daya_tampung": 50, "peminat": 150},
+            {"tahun": 2023, "daya_tampung": 50, "peminat": 100},
+        ])
+        self.assertEqual(naik, {"persen": 50.0, "tahun_awal": 2023, "tahun_akhir": 2025})
+
+        self.assertIsNone(s.hitung_tren_peminat([{"tahun": 2025, "daya_tampung": 10, "peminat": 100}]))
+        self.assertIsNone(s.hitung_tren_peminat([]))
+        self.assertIsNone(s.hitung_tren_peminat([
+            {"tahun": 2024, "daya_tampung": 10, "peminat": 0},
+            {"tahun": 2025, "daya_tampung": 10, "peminat": 100},
+        ]))
+
+    def test_index_item_menyertakan_kota_dan_tren(self):
+        ptn = {"id_ptn": 385, "nama_ptn": "UPNVJT", "kota": "Kota Surabaya"}
+        prodi = {
+            "kode_prodi": "13851006",
+            "nama": "INFORMATIKA",
+            "jenjang": "S1",
+            "rumpun": s.R_KOMPUTER,
+            "is_new": 0,
+            "snbt": {
+                "tersedia": True,
+                "skor_acuan": 584.1,
+                "historis": HIST_INF,
+                "acuan_dibatasi": None,
+            },
+            "snbp": {"tersedia": False},
+        }
+        item = s.index_item(ptn, prodi)
+        self.assertEqual(item["kota"], "Kota Surabaya")
+        self.assertEqual(item["snbt"]["tren_peminat"]["tahun_awal"], 2023)
+        self.assertEqual(item["snbt"]["tren_peminat"]["tahun_akhir"], 2025)
+        self.assertLess(item["snbt"]["tren_peminat"]["persen"], 0)
+        self.assertEqual(item["snbp"], {"tersedia": False})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_CONFIG } from "@/config/app.config";
-import { getCodeUsage, resetInMemoryStore } from "@/lib/redis";
+import {
+  createStoredCode,
+  generateAccessCode,
+} from "@/lib/access";
+import { getCodeUsage, incrCounter, resetInMemoryStore } from "@/lib/redis";
 import { POST, type AnalyzeResponseBody } from "./route";
 
 const INFORMATIKA_UPNVJT = "13851006";
@@ -231,7 +235,8 @@ describe("POST /api/analyze", () => {
     expect(data1.isFallback).toBe(true);
     expect(data1.cached).toBe(false);
     expect(data1.alternatives.length).toBeGreaterThan(0);
-    expect(data1.analysis.split("\n\n").length).toBeLessThanOrEqual(3);
+    expect(data1.analysis).toBeTruthy();
+    expect((data1.analysis ?? "").split("\n\n").length).toBeLessThanOrEqual(3);
     expect(await getCodeUsage("COBALOLOS")).toBe(0);
 
     // Karena fallback TIDAK di-cache, request kedua dengan input sama memanggil Gemini lagi
@@ -387,5 +392,174 @@ describe("POST /api/analyze", () => {
     expect(String(calledUrl)).toBe(
       "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
     );
+  });
+
+  it("mode 'simulate' mengembalikan 10 alternatif, rentang peluang gabungan, dan simulator TANPA memanggil Gemini atau memotong jatah AI", async () => {
+    const code = generateAccessCode("P-");
+    await createStoredCode(code, {
+      paket: "strategi",
+      dibuat: Date.now(),
+      jatahAi: 3,
+      durasiHari: 7,
+      lockArrangement: false,
+      sumber: "test",
+    });
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const res = await POST(
+      makeRequest(validSnbtBody({ mode: "simulate", accessCode: code }), "198.51.100.51")
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as AnalyzeResponseBody;
+    expect(data.analysis).toBeNull();
+    expect(data.premiumAlternatives.length).toBeGreaterThan(0);
+    expect(data.premiumAlternatives.length).toBeLessThanOrEqual(10);
+    expect(data.combinedRange.hasTwoChoices).toBe(true);
+    expect(data.combinedRange.upper).toBeGreaterThanOrEqual(data.combinedRange.lower);
+    expect(data.simulatorOptions.options.length).toBe(data.premiumAlternatives.length);
+    expect(data.accessMeta?.aiRemaining).toBe(3);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("kode Sekali Cek dari Redis mengizinkan tukar urutan & ubah skor, menolak ganti prodi, dan memeriksa pembulatan cache kasar + netralitas prompt", async () => {
+    const code = generateAccessCode("S-");
+    await createStoredCode(code, {
+      paket: "sekali_cek",
+      dibuat: Date.now(),
+      jatahAi: 1,
+      durasiHari: 7,
+      lockArrangement: true,
+      sumber: "test",
+    });
+
+    const fetchSpy = mockGeminiSuccess("Strategi netral dengan rentang peluang.");
+
+    // AI call #1 dengan skor 632 (dibulatkan kasar ke 630)
+    const resAi1 = await POST(
+      makeRequest(
+        validSnbtBody({
+          mode: "ai",
+          accessCode: code,
+          snbtInput: { mode: "average", averageScore: 632 },
+        }),
+        "198.51.100.52"
+      )
+    );
+    expect(resAi1.status).toBe(200);
+    const d1 = (await resAi1.json()) as AnalyzeResponseBody;
+    expect(d1.accessMeta?.aiRemaining).toBe(0);
+    const sentPromptBody = String(fetchSpy.mock.calls[0]?.[1]?.body ?? "");
+    expect(sentPromptBody).toContain("rentang_peluang_gabungan");
+    expect(sentPromptBody).toContain("ATURAN NETRALITAS");
+
+    // Tukar P1 <-> P2 & skor 634 (masih dalam bucket 630 setelah disortir? cache key masih per P1/P2 tapi simulate tetap jalan)
+    const resSwappedSim = await POST(
+      makeRequest(
+        validSnbtBody({
+          mode: "simulate",
+          accessCode: code,
+          pilihan1Kode: SISTEM_INFORMASI_UPNVJT,
+          pilihan2Kode: INFORMATIKA_UPNVJT,
+          snbtInput: { mode: "average", averageScore: 680 },
+        }),
+        "198.51.100.53"
+      )
+    );
+    expect(resSwappedSim.status).toBe(200);
+
+    // Pembulatan kasar 634 -> 630 kena cache hit pada susunan sama meskipun aiRemaining == 0
+    const resCoarseHit = await POST(
+      makeRequest(
+        validSnbtBody({
+          mode: "ai",
+          accessCode: code,
+          snbtInput: { mode: "average", averageScore: 634 },
+        }),
+        "198.51.100.54"
+      )
+    );
+    expect(resCoarseHit.status).toBe(200);
+    const dHit = (await resCoarseHit.json()) as AnalyzeResponseBody;
+    expect(dHit.cached).toBe(true);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // Ganti prodi lain -> ditolak 403 arrangement_locked
+    const resDiffProdi = await POST(
+      makeRequest(
+        validSnbtBody({
+          mode: "simulate",
+          accessCode: code,
+          pilihan1Kode: INFORMATIKA_UPNVJT,
+          pilihan2Kode: null,
+        }),
+        "198.51.100.55"
+      )
+    );
+    expect(resDiffProdi.status).toBe(403);
+    const lockBody = (await resDiffProdi.json()) as { errorCode?: string };
+    expect(lockBody.errorCode).toBe("arrangement_locked");
+  });
+
+  it("mencoba model cadangan saat HTTP 429 dan me-refund kuota jika batas harian global tercapai", async () => {
+    process.env.GEMINI_MODEL = "gemini-3.5-flash-lite";
+    process.env.GEMINI_FALLBACK_MODEL = "gemini-2.5-flash-lite";
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("Rate limit", { status: 429 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: "Sukses dari model cadangan." }] } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    const resFallbackModel = await POST(
+      makeRequest(validSnbtBody({ mode: "ai" }), "198.51.100.56")
+    );
+    expect(resFallbackModel.status).toBe(200);
+    const dFallbackModel = (await resFallbackModel.json()) as AnalyzeResponseBody;
+    expect(dFallbackModel.isFallback).toBe(false);
+    expect(dFallbackModel.analysis).toBe("Sukses dari model cadangan.");
+    expect(String(fetchSpy.mock.calls[1]?.[0])).toContain("gemini-2.5-flash-lite");
+
+    // Uji batas harian global tercapai -> fallback.ts & kuota tidak bertambah
+    process.env.GEMINI_DAILY_LIMIT = "2";
+    const todayKey = `lolosptn:gemini:daily:${new Date().toISOString().slice(0, 10)}`;
+    await incrCounter(todayKey, 3600);
+    await incrCounter(todayKey, 3600);
+
+    const beforeUsage = await getCodeUsage("COBALOLOS");
+    const resDailyCap = await POST(
+      makeRequest(
+        validSnbtBody({
+          mode: "ai",
+          snbtInput: { mode: "average", averageScore: 710 },
+        }),
+        "198.51.100.57"
+      )
+    );
+    expect(resDailyCap.status).toBe(200);
+    const dCap = (await resDailyCap.json()) as AnalyzeResponseBody;
+    expect(dCap.isFallback).toBe(true);
+    expect(await getCodeUsage("COBALOLOS")).toBe(beforeUsage);
+  });
+
+  it("memblokir percobaan brute-force kode salah dengan HTTP 429", async () => {
+    const attackerIp = "198.51.100.250";
+    for (let i = 0; i < APP_CONFIG.rateLimit.codeFailIpMax; i++) {
+      const res = await POST(
+        makeRequest(validSnbtBody({ accessCode: `SALAH-${i}` }), attackerIp)
+      );
+      expect(res.status).toBe(401);
+    }
+
+    const blocked = await POST(
+      makeRequest(validSnbtBody({ accessCode: "COBALOLOS" }), attackerIp)
+    );
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get("Retry-After")).toBeTruthy();
   });
 });

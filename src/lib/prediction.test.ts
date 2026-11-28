@@ -9,6 +9,8 @@ import {
   type ProdiIndexItem,
 } from "@/lib/dataset";
 import {
+  buildSimulatorOptions,
+  calculateCombinedChanceRange,
   calculateRequiredScore,
   calculateSnbtUserScore,
   calculateSnbpCompositeScore,
@@ -16,6 +18,7 @@ import {
   predictSnbt,
   predictSnbp,
   recommendAlternatives,
+  recommendPremiumAlternatives,
   toSnbpTarget,
   toSnbtTarget,
 } from "@/lib/prediction";
@@ -489,5 +492,158 @@ describe("Target Score Calculator (calculateRequiredScore)", () => {
     });
     expect(snbtLowerClamp.isOutOfScale).toBe(false);
     expect(snbtLowerClamp.acuanDibatasi).toBe("bawah");
+  });
+});
+
+describe("Combined Chance Range & Simulator (F9)", () => {
+  it("menghitung rentang peluang gabungan max(P1, P2) sampai 1-(1-P1)(1-P2) dan simetris terhadap urutan", () => {
+    const r1 = calculateCombinedChanceRange(58, 40);
+    const r2 = calculateCombinedChanceRange(40, 58);
+    expect(r1).toEqual(r2);
+    expect(r1.hasTwoChoices).toBe(true);
+    expect(r1.lower).toBe(58);
+    expect(r1.upper).toBeCloseTo(74.8, 1);
+
+    const equal = calculateCombinedChanceRange(50, 50);
+    expect(equal.lower).toBe(50);
+    expect(equal.upper).toBe(75);
+
+    const single = calculateCombinedChanceRange(64.5, null);
+    expect(single).toEqual({ lower: 64.5, upper: 64.5, hasTwoChoices: false });
+  });
+
+  it("membangun opsi simulator penggantian Pilihan 1 dan Pilihan 2", () => {
+    const prodi1 = makeProdi({ kode_prodi: "P1", snbt: { tersedia: true, skor_acuan: 650, jumlah_tahun_histori: 3 } });
+    const prodi2 = makeProdi({ kode_prodi: "P2", snbt: { tersedia: true, skor_acuan: 630, jumlah_tahun_histori: 3 } });
+    const p1Pred = predictSnbt({ mode: "average", averageScore: 620 }, toSnbtTarget(prodi1)!);
+    const p2Pred = predictSnbt({ mode: "average", averageScore: 620 }, toSnbtTarget(prodi2)!);
+
+    const alt = makeProdi({ kode_prodi: "ALT1", snbt: { tersedia: true, skor_acuan: 560, jumlah_tahun_histori: 3 } });
+    const altPred = predictSnbt({ mode: "average", averageScore: 620 }, toSnbtTarget(alt)!);
+    const summary = buildSimulatorOptions(p1Pred, p2Pred, [
+      { prodi: alt, prediction: altPred, targets: [], trend: null },
+    ]);
+
+    expect(summary.currentRange.lower).toBe(p2Pred.probability);
+    expect(summary.options).toHaveLength(1);
+    expect(summary.options[0].replaceP2Range.lower).toBeGreaterThan(summary.currentRange.lower);
+    expect(summary.options[0].replaceP1Range.lower).toBeGreaterThan(summary.currentRange.lower);
+  });
+});
+
+describe("Premium 10 Alternatives Recommender (F8)", () => {
+  it("menggabungkan 5 dari rumpun P1 + 5 dari rumpun P2, invarian saat P1 <-> P2 ditukar", () => {
+    const itProdis = Array.from({ length: 7 }, (_, i) =>
+      makeProdi({
+        kode_prodi: `IT-${i}`,
+        id_ptn: 300 + i,
+        rumpun: "Komputer & IT",
+        snbt: {
+          tersedia: true,
+          skor_acuan: 550 + i * 5,
+          jumlah_tahun_histori: 3,
+          tren_peminat: { persen: -15, tahun_awal: 2023, tahun_akhir: 2025 },
+        },
+      })
+    );
+    const ekProdis = Array.from({ length: 7 }, (_, i) =>
+      makeProdi({
+        kode_prodi: `EK-${i}`,
+        id_ptn: 400 + i,
+        rumpun: "Ekonomi & Bisnis",
+        snbt: {
+          tersedia: true,
+          skor_acuan: 540 + i * 5,
+          jumlah_tahun_histori: 3,
+        },
+      })
+    );
+    const ds = [...itProdis, ...ekProdis];
+
+    const res1 = recommendPremiumAlternatives({
+      jalur: "snbt",
+      userInput: { mode: "average", averageScore: 650 },
+      pilihan1Kode: "IT-0",
+      pilihan2Kode: "EK-0",
+      dataset: ds,
+    });
+    const res2 = recommendPremiumAlternatives({
+      jalur: "snbt",
+      userInput: { mode: "average", averageScore: 650 },
+      pilihan1Kode: "EK-0",
+      pilihan2Kode: "IT-0",
+      dataset: ds,
+    });
+
+    expect(res1).toHaveLength(10);
+    expect(res1.filter((r) => r.prodi.rumpun === "Komputer & IT")).toHaveLength(5);
+    expect(res1.filter((r) => r.prodi.rumpun === "Ekonomi & Bisnis")).toHaveLength(5);
+    expect(res1.map((r) => r.prodi.kode_prodi)).toEqual(
+      res2.map((r) => r.prodi.kode_prodi)
+    );
+    expect(res1[0].targets.map((t) => t.targetProbability)).toEqual([60, 75, 90]);
+    expect(res1.find((r) => r.prodi.rumpun === "Komputer & IT")?.trend?.persen).toBe(-15);
+  });
+
+  it("melakukan backfill dari sisi lain jika satu rumpun < 5, dan mengambil 10 dari 1 rumpun jika P2 kosong", () => {
+    const smallRumpun = [
+      makeProdi({ kode_prodi: "S-1", rumpun: "Kesehatan & Medis", snbt: { tersedia: true, skor_acuan: 560, jumlah_tahun_histori: 3 } }),
+      makeProdi({ kode_prodi: "S-2", rumpun: "Kesehatan & Medis", snbt: { tersedia: true, skor_acuan: 555, jumlah_tahun_histori: 3 } }),
+    ];
+    const largeRumpun = Array.from({ length: 12 }, (_, i) =>
+      makeProdi({
+        kode_prodi: `L-${i}`,
+        rumpun: "Teknik & Rekayasa",
+        snbt: { tersedia: true, skor_acuan: 540 + i * 3, jumlah_tahun_histori: 3 },
+      })
+    );
+    const ds = [...smallRumpun, ...largeRumpun];
+
+    const backfilled = recommendPremiumAlternatives({
+      jalur: "snbt",
+      userInput: { mode: "average", averageScore: 660 },
+      pilihan1Kode: "S-1",
+      pilihan2Kode: "L-0",
+      dataset: ds,
+    });
+    expect(backfilled).toHaveLength(10);
+    expect(backfilled.filter((r) => r.prodi.rumpun === "Kesehatan & Medis")).toHaveLength(1);
+    expect(backfilled.filter((r) => r.prodi.rumpun === "Teknik & Rekayasa")).toHaveLength(9);
+
+    const singleRumpun = recommendPremiumAlternatives({
+      jalur: "snbt",
+      userInput: { mode: "average", averageScore: 660 },
+      pilihan1Kode: "L-0",
+      pilihan2Kode: null,
+      dataset: ds,
+    });
+    expect(singleRumpun).toHaveLength(10);
+    expect(singleRumpun.every((r) => r.prodi.rumpun === "Teknik & Rekayasa")).toBe(true);
+  });
+
+  it("mengosongkan target skor pada SNBP dan menangani kandidat < 10 dengan aman", () => {
+    const ds = [
+      makeProdi({ kode_prodi: "P1", id_ptn: 385, rumpun: "Komputer & IT" }),
+      makeProdi({ kode_prodi: "P2", id_ptn: 386, rumpun: "Komputer & IT" }),
+      makeProdi({ kode_prodi: "ALT", id_ptn: 385, rumpun: "Komputer & IT", snbp: { tersedia: true, rapor_acuan: 82, jumlah_tahun_histori: 3 } }),
+    ];
+
+    const res = recommendPremiumAlternatives({
+      jalur: "snbp",
+      userInput: {
+        raporAverage: 88,
+        mapelPendukungAverage: 88,
+        akreditasi: "A",
+        prestasi: "tidak_ada",
+      },
+      pilihan1HasAlumni: true,
+      pilihan2HasAlumni: false,
+      pilihan1Kode: "P1",
+      pilihan2Kode: "P2",
+      dataset: ds,
+    });
+    expect(res).toHaveLength(1);
+    expect(res[0].prodi.kode_prodi).toBe("ALT");
+    expect(res[0].targets).toEqual([]);
   });
 });

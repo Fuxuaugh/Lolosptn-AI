@@ -1,7 +1,7 @@
 # Rencana Fitur Berbayar — LolosPTN.AI (v4)
 
 > [!NOTE]
-> Status: **rencana, belum dieksekusi**. Aman masuk repo: tanpa tautan lokal dan tanpa data kompetitor (catatan kompetitor disimpan terpisah, di luar repo).
+> Status: **Tahap 1–7 sudah diimplementasikan** (`isBetaMode` masih `true` secara default sampai pemilik mengisi identitas penjual `[ISI]` dan mengonfirmasi kewajiban hukum sebelum menerima pembayaran). Aman masuk repo: tanpa tautan lokal dan tanpa data kompetitor.
 
 **Perubahan v4** (menggabungkan v3 + analisis eksternal + pengecekan kode):
 - Tahap baru di awal: **sinkronisasi** janji publik, PRD, dan implementasi.

@@ -7,57 +7,45 @@ import { APP_CONFIG, type MetricEvent } from "@/config/app.config";
 import { copy } from "@/config/copy";
 import { trackMetric } from "@/lib/metrics";
 import {
+  buildWhatsAppOrderUrl,
+  submitAccessOrPromoCode,
+  type PartnerDiscountInfo,
+  type PromoRedeemedInfo,
+} from "@/lib/unlockClient";
+import {
   Button,
+  Callout,
   Card,
   Input,
   Modal,
   cn,
   focusRing,
   tactileCardButton,
+  tactileControlButton,
 } from "@/components/ui";
 import type { PredictionFormPayload } from "./PredictionForm";
 
 export interface PaywallPreviewProps {
   payload: PredictionFormPayload;
-  onUnlockClick: () => void;
-  onBetaSuccess: (result: AnalyzeResponseBody) => void;
-}
-
-function buildAnalyzeBody(payload: PredictionFormPayload, accessCode: string) {
-  if (payload.jalur === "snbt") {
-    return {
-      jalur: "snbt" as const,
-      accessCode,
-      pilihan1Kode: payload.pilihan1.kode_prodi,
-      pilihan2Kode: payload.pilihan2?.kode_prodi ?? null,
-      snbtInput: payload.snbtInput,
-    };
-  }
-  return {
-    jalur: "snbp" as const,
-    accessCode,
-    pilihan1Kode: payload.pilihan1.kode_prodi,
-    pilihan2Kode: payload.pilihan2?.kode_prodi ?? null,
-    snbpProfile: payload.snbpProfile,
-    pilihan1HasAlumni: payload.pilihan1HasAlumni,
-    pilihan2HasAlumni: payload.pilihan2HasAlumni,
-  };
+  arrangementNotice?: string;
+  onUnlockClick: (partnerDiscount?: PartnerDiscountInfo) => void;
+  onBetaSuccess: (
+    result: AnalyzeResponseBody,
+    activeCode: string,
+    promoBanner?: PromoRedeemedInfo
+  ) => void;
 }
 
 /**
- * Blok Fitur Premium & Beta (F4 + Fake-door Test menyatu dengan alur Beta).
- * - Mode Beta (`isBetaMode: true`): satu blok terpadu menampilkan:
- *   1) Strategi Pilihan AI (Beta Gratis via kode kuesioner 1 menit)
- *   2) Dua fitur lanjutan berlabel "Segera Hadir" (Tabel 10 Alternatif + Target 60/75/90%,
- *      dan Simulator Susunan Pilihan) untuk uji minat (fake-door test) tanpa menerima pembayaran.
- * - Mode Berbayar (`isBetaMode: false`): tampil sebagai blurred overlay yang
- *   membuka `PaywallModal`.
+ * Blok Fitur Premium & Beta (F4 + Fake-door Test + Redeem Promo).
+ * - Mode Beta (`isBetaMode: true`): Strategi AI (Beta Gratis) + 2 fitur Segera Hadir + input kode/promo.
+ * - Mode Berbayar (`isBetaMode: false`): overlay terkunci membuka `PaywallModal`.
  *
- * Isi F6 tidak pernah ada di klien sebelum kode akses tervalidasi di server.
  * Kode akses hanya disimpan di React state (memori halaman), bukan storage.
  */
 export function PaywallPreview({
   payload,
+  arrangementNotice,
   onUnlockClick,
   onBetaSuccess,
 }: PaywallPreviewProps) {
@@ -66,8 +54,10 @@ export function PaywallPreview({
   const [accessCode, setAccessCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | undefined>(
-    undefined
+    arrangementNotice
   );
+  const [partnerDiscount, setPartnerDiscount] =
+    useState<PartnerDiscountInfo | null>(null);
   const [fakeDoorModalFeature, setFakeDoorModalFeature] = useState<
     string | null
   >(null);
@@ -87,44 +77,35 @@ export function PaywallPreview({
 
     setSubmitting(true);
     setErrorMessage(undefined);
+    setPartnerDiscount(null);
 
-    try {
-      const response = await fetch("/api/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(buildAnalyzeBody(payload, trimmed)),
-      });
+    const outcome = await submitAccessOrPromoCode({
+      payload,
+      rawCode: trimmed,
+      mode: "simulate",
+      tryRedeemFirst: true,
+    });
 
-      if (response.status === 401) {
-        setErrorMessage(copy.error.invalidCode);
-        return;
-      }
-      if (response.status === 403) {
-        setErrorMessage(copy.error.codeExhausted);
-        return;
-      }
-      if (response.status === 429) {
-        setErrorMessage(copy.error.rateLimited);
-        return;
-      }
-      if (response.status === 400) {
-        setErrorMessage(copy.error.badRequest);
-        return;
-      }
-      if (!response.ok) {
-        setErrorMessage(copy.error.generic);
-        return;
-      }
+    setSubmitting(false);
 
-      const data = (await response.json()) as AnalyzeResponseBody;
-      setAccessCode("");
-      setErrorMessage(undefined);
-      onBetaSuccess(data);
-    } catch {
-      setErrorMessage(copy.error.network);
-    } finally {
-      setSubmitting(false);
+    if (outcome.kind === "error") {
+      setErrorMessage(outcome.message);
+      return;
     }
+
+    if (outcome.kind === "partner_discount") {
+      trackMetric("klik_promo_redeem");
+      setPartnerDiscount(outcome.discount);
+      return;
+    }
+
+    if (outcome.promoBanner) {
+      trackMetric("klik_promo_redeem");
+    }
+
+    setAccessCode("");
+    setErrorMessage(undefined);
+    onBetaSuccess(outcome.result, outcome.activeCode, outcome.promoBanner);
   }
 
   if (isBetaMode) {
@@ -137,7 +118,6 @@ export function PaywallPreview({
           transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
         >
           <Card as="section" noPadding className="overflow-hidden">
-            {/* Header Ungu AI + Chip Beta agar fitur andalan AI langsung menonjol */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-line bg-ai-header px-4 py-3.5 sm:px-5">
               <div className="flex min-w-0 items-center gap-2.5">
                 <span
@@ -166,7 +146,13 @@ export function PaywallPreview({
             </div>
 
             <div className="space-y-4 bg-surface p-4 sm:p-5">
-              {/* 1. Strategi Pilihan AI (Beta Gratis) */}
+              {arrangementNotice && !errorMessage && (
+                <Callout tone="warning">
+                  <p>{arrangementNotice}</p>
+                </Callout>
+              )}
+
+              {/* 1. Strategi Pilihan AI (Beta Gratis + Kode Akses/Promo) */}
               <div className="space-y-3">
                 <p className="text-sm leading-relaxed font-medium text-fg-muted">
                   {copy.paywall.beta.aiCardBody}
@@ -226,6 +212,48 @@ export function PaywallPreview({
                     {copy.paywall.codeHelper}
                   </p>
                 </form>
+
+                {/* Banner Kerja Sama terpisah visual sesuai Aturan Netralitas */}
+                {partnerDiscount && (
+                  <div className="space-y-2.5 rounded-control border-2 border-line bg-surface-warm p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-display text-sm font-bold text-fg">
+                        {copy.premium.partnerDiscountTitle(
+                          partnerDiscount.partnerName
+                        )}
+                      </p>
+                      <span className="rounded-full border border-line bg-surface px-2.5 py-0.5 text-[11px] font-bold text-fg">
+                        {copy.premium.partnerBadge}
+                      </span>
+                    </div>
+                    <p className="text-xs leading-relaxed text-fg-muted">
+                      {copy.premium.partnerDiscountBody(
+                        partnerDiscount.discountPriceIdr,
+                        partnerDiscount.promoCode
+                      )}
+                    </p>
+                    <p className="text-[11px] font-medium text-fg-muted">
+                      {copy.premium.partnerNeutralityNote(
+                        partnerDiscount.partnerName
+                      )}
+                    </p>
+                    <a
+                      href={buildWhatsAppOrderUrl({
+                        partnerPromoCode: partnerDiscount.promoCode,
+                      })}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => trackMetric("klik_wa")}
+                      className={cn(
+                        "inline-flex min-h-11 w-full items-center justify-center rounded-control border-2 border-line bg-surface px-4 py-2 text-center text-xs font-bold text-fg hover:bg-surface-muted",
+                        tactileControlButton,
+                        focusRing
+                      )}
+                    >
+                      {copy.premium.partnerDiscountWaButton}
+                    </a>
+                  </div>
+                )}
               </div>
 
               {/* 2. Fitur Lanjutan (Fake-door test — ringkas 2 kolom) */}
@@ -315,6 +343,13 @@ export function PaywallPreview({
         title={copy.paywall.lockedTitle}
         description={copy.paywall.lockedBody}
       >
+        {arrangementNotice && (
+          <div className="mb-3">
+            <Callout tone="warning">
+              <p>{arrangementNotice}</p>
+            </Callout>
+          </div>
+        )}
         <div className="relative overflow-hidden rounded-control border-2 border-line bg-surface-muted p-4">
           <div
             aria-hidden="true"
@@ -329,7 +364,11 @@ export function PaywallPreview({
           </div>
 
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-surface/70 p-4 text-center">
-            <Button variant="primary" size="lg" onClick={onUnlockClick}>
+            <Button
+              variant="primary"
+              size="lg"
+              onClick={() => onUnlockClick(partnerDiscount ?? undefined)}
+            >
               {copy.paywall.unlockButton}
             </Button>
           </div>

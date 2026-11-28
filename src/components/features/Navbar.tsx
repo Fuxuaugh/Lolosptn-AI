@@ -3,7 +3,7 @@ import { copy } from "@/config/copy";
 import { cn, focusRing, tactileControlButton } from "@/components/ui";
 
 export interface NavbarProps {
-  activeRoute?: "home" | "kalkulator";
+  activeRoute?: "home" | "kalkulator" | "syarat";
 }
 
 export function Navbar({ activeRoute = "home" }: NavbarProps) {

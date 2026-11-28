@@ -140,4 +140,20 @@
   - Baris atas 2 kolom seimbang (`PredictionForm` di kiri, `HasilKartu` + `Strategi Pilihan AI` di kanan) sehingga fitur andalan AI langsung terlihat tanpa harus menggulir melewati grafik panjang, dan tidak ada duplikasi daftar 3 alternatif di `UnlockedAnalysis`.
   - Baris bawah lebar penuh berisi panel tab ringkas (`Ringkasan & 3 Alternatif` 2 kolom side-by-side | `Tren Peminat vs Daya Tampung` 2 kolom side-by-side) diikuti baris 2 kolom `Disclaimer & Metodologi` + `Kalibrasi F7`.
   - Perbaikan overflow dropdown `clearable` pada `Select.tsx` (`min-w-0 flex-1`) dan `<fieldset className="min-w-0">` di `PredictionForm.tsx`.
-- **Tahap 4–7** (10 alternatif, simulator rentang, sistem kode Redis, transaksi, kerja sama) ditunda hingga hasil fake-door test memenuhi kriteria validasi.
+
+### Pembaruan Rencana v4 — Tahap 4, 5, 6, & 7 (2026-11-29)
+- **Data Pipeline & Dataset (`kota` & `tren_peminat`):**
+  - `scripts/sync_snpmb.py` + `scripts/test_sync_snpmb.py` menambahkan `hitung_tren_peminat`, `kota`, dan `tren_peminat` di `data/index.json` (740 item di-backfill offline dari `public/data/ptn/*.json`) serta tipe di `src/lib/dataset.ts`.
+- **Tahap 4 — Mesin Premium (`app.config.ts`, `prediction.ts`, `prediction.test.ts`):**
+  - Menambahkan `calculateCombinedChanceRange` (`max(P1, P2)` sampai `1 - (1-P1)(1-P2)`), `recommendPremiumAlternatives` (5 rumpun P1 + 5 rumpun P2 tanpa duplikat, invarian terhadap tukar urutan P1 ↔ P2, backfill jika satu sisi < 5, target 60/75/90% SNBT dengan `acuan_dibatasi` & `isOutOfScale`, target dikosongkan untuk SNBP), dan `buildSimulatorOptions`.
+- **Tahap 5 — Sistem Kode Redis Atomik & Skrip Admin (`redis.ts`, `access.ts`, `access.test.ts`, `scripts/generate_codes.mjs`):**
+  - Menambahkan primitif atomik Upstash REST + in-memory fallback (`setStringNx`, `evalAtomicQuotaReserve` via Lua `EVAL`, `decrCounter`, `incrCounter`).
+  - `src/lib/access.ts` mengelola kode acak ≥ 10 karakter Crockford Base32 yang disimpan sebagai SHA-256 hash, aktivasi atomik tanpa TTL (mencegah re-aktivasi kode kedaluwarsa), penguncian susunan tanpa urutan untuk paket `sekali_cek`, pemesanan + refund kuota AI atomik, dan rate limit percobaan kode gagal (IP + global).
+  - Skrip CLI `scripts/generate_codes.mjs` (`npm run generate-codes`) mendukung `--paket`, `--jumlah`, `--awalan`, `--sumber`, `--partner`, dan `--dry-run`.
+- **Tahap 4.3 & 7 — Upgrade `/api/analyze` & Endpoint Baru `/api/redeem`:**
+  - `/api/analyze` mendukung `mode: "simulate"` (tanpa Gemini & tanpa memotong jatah AI) dan `mode: "ai"` (cache kasar SNBT kelipatan 10 / SNBP kelipatan 0,5, fallback model otomatis saat HTTP `429`, penghitung kuota harian global Gemini, prompt dengan aturan netralitas & rentang peluang gabungan).
+  - `/api/redeem` menangani `free_promo` (membangkitkan kode pribadi `L-...` dengan kuota total atomik + batas lunak IP) dan `partner_discount` (counter agregat zero-PII).
+- **Tahap 6 & UI Premium (`copy.ts`, `unlockClient.ts`, `PremiumTable.tsx`, `ChoiceSimulator.tsx`, `PaywallPreview.tsx`, `PaywallModal.tsx`, `UnlockedAnalysis.tsx`, `HomeCalculator.tsx`, `syarat/page.tsx`, `Footer.tsx`):**
+  - Menambahkan halaman `/syarat` (identitas penjual placeholder `[ISI]`, ketentuan estimasi, refund/ganti kode, privasi zero-PII, izin wali < 18 tahun, netralitas mitra) + tautan di `Footer.tsx`.
+  - Menambahkan `PremiumTable.tsx` (filter Kota/PTN, target 60/75/90% SNBT, label tren, kartu mobile 390px & tabel desktop) dan `ChoiceSimulator.tsx` (perbandingan rentang sebelum vs sesudah + keterangan asumsi).
+  - `UnlockedAnalysis.tsx` kini menampilkan status paket, sisa jatah AI, banner kerja sama terpisah bila ada, dan tombol on-demand **"Minta Saran AI untuk Susunan Ini"**; `PaywallModal.tsx` menampilkan pilihan 3 paket + estimasi kirim manual + link `/syarat`; `APP_CONFIG.paywall.isBetaMode` tetap `true` sampai data `[ISI]` diisi pemilik.

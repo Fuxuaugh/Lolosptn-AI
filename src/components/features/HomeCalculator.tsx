@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence } from "framer-motion";
 import type { AnalyzeResponseBody } from "@/app/api/analyze/route";
 import type { RecommendResponseBody } from "@/app/api/recommend/route";
@@ -20,6 +20,10 @@ import {
   type PredictionResult,
 } from "@/lib/prediction";
 import {
+  submitAccessOrPromoCode,
+  type PromoRedeemedInfo,
+} from "@/lib/unlockClient";
+import {
   Button,
   Callout,
   Card,
@@ -29,6 +33,7 @@ import {
   tactileControlButton,
   type TabOption,
 } from "@/components/ui";
+import { ChoiceSimulator } from "./ChoiceSimulator";
 import { Footer } from "./Footer";
 import { FreeInsightsCard } from "./FreeInsightsCard";
 import { HasilKartu, type HasilPilihanItem } from "./HasilKartu";
@@ -40,6 +45,7 @@ import {
   PredictionForm,
   type PredictionFormPayload,
 } from "./PredictionForm";
+import { PremiumTable } from "./PremiumTable";
 import { TrenChart, type TrenTargetItem } from "./TrenChart";
 import { UnlockedAnalysis } from "./UnlockedAnalysis";
 
@@ -56,12 +62,7 @@ interface CalculationState {
   entries: ComputedEntry[];
 }
 
-type DetailTabKey = "insights" | "tren";
-
-const DETAIL_TABS: readonly TabOption<DetailTabKey>[] = [
-  { value: "insights", label: copy.calcSection.detailTabs.insights },
-  { value: "tren", label: copy.calcSection.detailTabs.tren },
-];
+type DetailTabKey = "premiumTable" | "simulator" | "insights" | "tren";
 
 export function HomeCalculator() {
   const [result, setResult] = useState<CalculationState | null>(null);
@@ -80,11 +81,20 @@ export function HomeCalculator() {
   const [freeInsightsError, setFreeInsightsError] = useState(false);
   const [insightsRetrySeq, setInsightsRetrySeq] = useState(0);
 
-  // State paywall & hasil F6 hanya hidup di memori halaman (React state)
+  // State paywall, kode akses aktif, & hasil premium HANYA hidup di memori halaman (React state)
   const [paywallOpen, setPaywallOpen] = useState(false);
+  const [activeAccessCode, setActiveAccessCode] = useState<string | null>(null);
+  const [promoBanner, setPromoBanner] = useState<PromoRedeemedInfo | null>(
+    null
+  );
   const [unlockedData, setUnlockedData] = useState<AnalyzeResponseBody | null>(
     null
   );
+  const [arrangementNotice, setArrangementNotice] = useState<
+    string | undefined
+  >(undefined);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | undefined>(undefined);
 
   const resultSectionRef = useRef<HTMLDivElement>(null);
 
@@ -165,6 +175,38 @@ export function HomeCalculator() {
     };
   }, [result]);
 
+  async function refreshPremiumSimulation(
+    payload: PredictionFormPayload,
+    code: string
+  ) {
+    const outcome = await submitAccessOrPromoCode({
+      payload,
+      rawCode: code,
+      mode: "simulate",
+      tryRedeemFirst: false,
+    });
+
+    if (outcome.kind === "unlocked") {
+      setUnlockedData(outcome.result);
+      setArrangementNotice(undefined);
+      return;
+    }
+
+    if (outcome.kind === "error") {
+      setUnlockedData(null);
+      if (
+        outcome.errorCode === "arrangement_locked" ||
+        outcome.errorCode === "expired"
+      ) {
+        setArrangementNotice(outcome.message);
+        if (outcome.errorCode === "expired") {
+          setActiveAccessCode(null);
+        }
+      }
+      setActiveDetailTab("insights");
+    }
+  }
+
   function handleSubmit(payload: PredictionFormPayload) {
     const entries: ComputedEntry[] = [];
 
@@ -216,14 +258,15 @@ export function HomeCalculator() {
 
     if (entries.length === 0) return;
 
-    // Reset hasil lama jika pengguna mengubah input & menghitung ulang
     setUnlockedData(null);
     setPaywallOpen(false);
+    setArrangementNotice(undefined);
+    setAiError(undefined);
     setFreeInsights(null);
     setFreeInsightsError(false);
     setFreeInsightsLoading(true);
     setDetailsLoading(true);
-    setActiveDetailTab("insights");
+    setActiveDetailTab(activeAccessCode ? "premiumTable" : "insights");
     setResult((prev) => ({
       calcSeq: (prev?.calcSeq ?? 0) + 1,
       jalur: payload.jalur,
@@ -231,7 +274,11 @@ export function HomeCalculator() {
       entries,
     }));
 
-    // Catat metrik anonim sesi selesai (fire-and-forget)
+    // Jika kode akses sudah aktif di memori, segarkan 10 alternatif & simulator (tanpa memotong jatah AI)
+    if (activeAccessCode) {
+      void refreshPremiumSimulation(payload, activeAccessCode);
+    }
+
     trackMetric("sesi_selesai");
 
     requestAnimationFrame(() => {
@@ -253,6 +300,8 @@ export function HomeCalculator() {
     setFreeInsightsLoading(false);
     setFreeInsightsError(false);
     setUnlockedData(null);
+    setArrangementNotice(undefined);
+    setAiError(undefined);
     setPaywallOpen(false);
   }
 
@@ -267,10 +316,59 @@ export function HomeCalculator() {
     setPaywallOpen(true);
   }
 
-  function handleUnlockSuccess(data: AnalyzeResponseBody) {
+  function handleUnlockSuccess(
+    data: AnalyzeResponseBody,
+    code: string,
+    redeemed?: PromoRedeemedInfo
+  ) {
     setPaywallOpen(false);
+    setActiveAccessCode(code);
+    setPromoBanner(redeemed ?? null);
+    setArrangementNotice(undefined);
+    setAiError(undefined);
     setUnlockedData(data);
+    setActiveDetailTab("premiumTable");
   }
+
+  async function handleRequestAi() {
+    if (!result || !activeAccessCode) return;
+    setAiLoading(true);
+    setAiError(undefined);
+
+    const outcome = await submitAccessOrPromoCode({
+      payload: result.payload,
+      rawCode: activeAccessCode,
+      mode: "ai",
+      tryRedeemFirst: false,
+    });
+
+    setAiLoading(false);
+
+    if (outcome.kind === "unlocked") {
+      setUnlockedData(outcome.result);
+      return;
+    }
+
+    if (outcome.kind === "error") {
+      setAiError(outcome.message);
+    }
+  }
+
+  const detailTabs: readonly TabOption<DetailTabKey>[] = useMemo(() => {
+    const base: TabOption<DetailTabKey>[] = [
+      { value: "insights", label: copy.calcSection.detailTabs.insights },
+      { value: "tren", label: copy.calcSection.detailTabs.tren },
+    ];
+    if (!unlockedData) return base;
+    return [
+      {
+        value: "premiumTable",
+        label: copy.calcSection.detailTabs.premiumTable,
+      },
+      { value: "simulator", label: copy.calcSection.detailTabs.simulator },
+      ...base,
+    ];
+  }, [unlockedData]);
 
   const hasilItems: HasilPilihanItem[] = result
     ? result.entries.map((entry) => ({
@@ -288,6 +386,12 @@ export function HomeCalculator() {
         prodi: entry.prodi,
       }))
     : [];
+
+  const effectiveDetailTab: DetailTabKey =
+    !unlockedData &&
+    (activeDetailTab === "premiumTable" || activeDetailTab === "simulator")
+      ? "insights"
+      : activeDetailTab;
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -335,13 +439,18 @@ export function HomeCalculator() {
                       key={`unlocked-${result.calcSeq}`}
                       jalur={result.jalur}
                       data={unlockedData}
+                      promoBanner={promoBanner}
+                      aiLoading={aiLoading}
+                      aiError={aiError}
+                      onRequestAi={handleRequestAi}
                       hideAlternatives
                     />
                   ) : (
                     <PaywallPreview
                       key={`locked-${result.calcSeq}`}
                       payload={result.payload}
-                      onUnlockClick={handleOpenPaywall}
+                      arrangementNotice={arrangementNotice}
+                      onUnlockClick={() => handleOpenPaywall()}
                       onBetaSuccess={handleUnlockSuccess}
                     />
                   )}
@@ -410,15 +519,15 @@ export function HomeCalculator() {
           </div>
         </div>
 
-        {/* Baris 2 & 3 (Lebar Penuh, Ringkas): Detail Tab (Ringkasan & 3 Alternatif | Tren) + Footer 2 Kolom */}
+        {/* Baris 2 & 3 (Lebar Penuh): Detail Tab (10 Alternatif | Simulator | Gratis | Tren) + Footer 2 Kolom */}
         {result && (
           <div className="mt-6 space-y-6">
             <Card as="section" aria-label={copy.calcSection.detailTabsLabel}>
               <h2 className="sr-only">{copy.calcSection.detailTabsLabel}</h2>
               <div className="space-y-5">
                 <Tabs
-                  options={DETAIL_TABS}
-                  value={activeDetailTab}
+                  options={detailTabs}
+                  value={effectiveDetailTab}
                   onChange={setActiveDetailTab}
                   ariaLabel={copy.calcSection.detailTabsLabel}
                 />
@@ -426,12 +535,21 @@ export function HomeCalculator() {
                 <div
                   role="tabpanel"
                   aria-label={
-                    activeDetailTab === "insights"
-                      ? copy.calcSection.detailTabs.insights
-                      : copy.calcSection.detailTabs.tren
+                    detailTabs.find((t) => t.value === effectiveDetailTab)
+                      ?.label ?? copy.calcSection.detailTabsLabel
                   }
                 >
-                  {activeDetailTab === "insights" ? (
+                  {effectiveDetailTab === "premiumTable" && unlockedData ? (
+                    <PremiumTable
+                      jalur={result.jalur}
+                      items={unlockedData.premiumAlternatives}
+                    />
+                  ) : effectiveDetailTab === "simulator" && unlockedData ? (
+                    <ChoiceSimulator
+                      hasPilihan2={Boolean(result.payload.pilihan2)}
+                      simulator={unlockedData.simulatorOptions}
+                    />
+                  ) : effectiveDetailTab === "insights" ? (
                     <FreeInsightsCard
                       jalur={result.jalur}
                       data={freeInsights}
@@ -441,11 +559,7 @@ export function HomeCalculator() {
                       embedded
                     />
                   ) : (
-                    <TrenChart
-                      jalur={result.jalur}
-                      items={trenItems}
-                      embedded
-                    />
+                    <TrenChart jalur={result.jalur} items={trenItems} embedded />
                   )}
                 </div>
               </div>

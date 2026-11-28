@@ -1,7 +1,7 @@
 /**
- * Konstanta bisnis terpusat LolosPTN.AI (PRD MVP v1.2.1 — Bagian 5: F2, F4, F5).
+ * Konstanta bisnis terpusat LolosPTN.AI (PRD MVP v1.3 — Tahap 4–7).
  * Satu sumber kebenaran untuk koefisien sigmoid, sensitivitas, bobot SNBP,
- * ambang status, recommender F5, dan rate limit default.
+ * ambang status, recommender F5/F8, paket, kode akses, dan rate limit default.
  */
 
 export type Jalur = "snbt" | "snbp";
@@ -12,13 +12,17 @@ export type Akreditasi = "A" | "B" | "C";
 
 export type PrestasiLevel = "nasional" | "provinsi" | "kabupaten" | "tidak_ada";
 
+export type PackageKey = "sekali_cek" | "strategi" | "barengan" | "promo";
+
 export type MetricEvent =
   | "sesi_selesai"
   | "klik_paywall"
   | "klik_wa"
   | "klik_fd_tabel"
   | "klik_fd_simulator"
-  | "klik_fd_ai";
+  | "klik_fd_ai"
+  | "klik_promo_redeem"
+  | "klik_syarat";
 
 export const APP_CONFIG = {
   /** Koefisien kurva sigmoid P = 100 / (1 + exp(-k * delta)) */
@@ -59,22 +63,78 @@ export const APP_CONFIG = {
     tidak_ada: 84,
   },
 
-  /** Ambang kategori status tunggal yang dipakai F2 dan F5 (dalam persen 0-100) */
+  /** Ambang kategori status tunggal yang dipakai F2, F5, dan F8 (dalam persen 0-100) */
   statusThresholds: {
     safe: 75,
     target: 50,
   },
 
-  /** Konfigurasi Smart Alternative Recommender (F5) */
+  /** Konfigurasi Smart Alternative Recommender (F5 gratis & F8 premium) */
   recommender: {
     maxAlternatives: 3,
+    premiumMaxAlternatives: 10,
+    premiumPerRumpun: 5,
+    targetProbabilities: [60, 75, 90] as const,
   },
 
-  /** Konfigurasi default rate limit server (F4 & /api/recommend) */
+  /** Konfigurasi rate limit server (F4, /api/recommend, /api/redeem, & brute-force kode) */
   rateLimit: {
     maxRequests: 5,
     windowSeconds: 600,
     recommendMaxRequests: 20,
+    codeFailIpMax: 5,
+    codeFailIpWindowSeconds: 900,
+    codeFailGlobalMax: 100,
+    codeFailGlobalWindowSeconds: 3600,
+    redeemMaxRequests: 10,
+    redeemWindowSeconds: 900,
+  },
+
+  /** Paket & batas akses (Tahap 5–6; harga adalah harga uji dari rencana v4) */
+  packages: {
+    sekali_cek: {
+      key: "sekali_cek" as const,
+      prefix: "S-",
+      priceIdr: 5000,
+      aiQuota: 1,
+      durationDays: 7,
+      lockArrangement: true,
+      codesCount: 1,
+    },
+    strategi: {
+      key: "strategi" as const,
+      prefix: "P-",
+      priceIdr: 9900,
+      aiQuota: 3,
+      durationDays: 7,
+      lockArrangement: false,
+      codesCount: 1,
+    },
+    barengan: {
+      key: "barengan" as const,
+      prefix: "B-",
+      priceIdr: 20000,
+      aiQuota: 3,
+      durationDays: 7,
+      lockArrangement: false,
+      codesCount: 3,
+    },
+    promo: {
+      key: "promo" as const,
+      prefix: "L-",
+      priceIdr: 0,
+      aiQuota: 1,
+      durationDays: 7,
+      lockArrangement: false,
+      codesCount: 1,
+    },
+  },
+
+  /** Pengaturan model Gemini & pengaman kuota harian free tier */
+  gemini: {
+    defaultModel: "gemini-3.5-flash-lite",
+    defaultFallbackModel: "gemini-2.5-flash-lite",
+    defaultDailyLimit: 1000,
   },
 
   /** Batas clamp skor/rapor acuan dari pipeline sync_snpmb.py */
@@ -96,15 +156,25 @@ export const APP_CONFIG = {
     },
   },
 
-  /** Mode paywall: set `isBetaMode: false` saat QRIS berbayar siap diaktifkan */
+  /** Mode paywall: set `isBetaMode: false` saat QRIS berbayar siap diaktifkan (setelah isi data penjual) */
   paywall: {
     isBetaMode: true,
+  },
+
+  /** Identitas penjual & estimasi pengiriman manual (isi sebelum menerima pembayaran) */
+  seller: {
+    name: "lolosPTN.AI",
+    email: "ytberthe@gmail.com",
+    whatsappDisplay: "+62 896 4630 7518",
+    whatsappNumber: "6289646307518",
+    deliveryEstimate: "maks. 2 jam setelah bukti transfer dicek",
+    serviceHours: "08.00–21.00 WIB",
   },
 
   /** Tautan eksternal (mudah diganti tanpa menyentuh komponen UI) */
   externalLinks: {
     whatsappAdminUrl:
-      "https://wa.me/628xxxxxxxxxx?text=Halo%20Admin%20LolosPTN.AI%2C%20saya%20sudah%20transfer%20QRIS%20Rp10.000%20dan%20ingin%20konfirmasi%20kode%20akses.",
+      "https://wa.me/628xxxxxxxxxx?text=Halo%20Admin%20LolosPTN.AI%2C%20saya%20ingin%20konfirmasi%20kode%20akses.",
     feedbackFormUrl:
       "https://docs.google.com/forms/d/e/1FAIpQLScq31vXB_Gd4R1Gk9FWt4m5w62t8zAyeSF8huUw4h1UCNnZGQ/viewform",
   },

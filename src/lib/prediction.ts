@@ -16,6 +16,7 @@ import {
   type AcuanDibatasi,
   type ProdiDetail,
   type ProdiIndexItem,
+  type TrenPeminat,
 } from "@/lib/dataset";
 
 // ---------------------------------------------------------------------------
@@ -85,6 +86,51 @@ export interface AlternativeRecommendation {
   prodi: ProdiIndexItem;
   prediction: PredictionResult;
 }
+
+export interface CombinedChanceRange {
+  /** Batas bawah (asumsi korelasi penuh): max(P1, P2) */
+  lower: number;
+  /** Batas atas (asumsi independen): 1 - (1 - P1)(1 - P2) */
+  upper: number;
+  hasTwoChoices: boolean;
+}
+
+export interface PremiumAlternativeRecommendation {
+  prodi: ProdiIndexItem;
+  prediction: PredictionResult;
+  targets: TargetScoreResult[];
+  trend: TrenPeminat | null;
+}
+
+export interface SimulatorOption {
+  prodi: ProdiIndexItem;
+  prediction: PredictionResult;
+  replaceP1Range: CombinedChanceRange;
+  replaceP2Range: CombinedChanceRange;
+}
+
+export interface SimulatorSummary {
+  currentRange: CombinedChanceRange;
+  options: SimulatorOption[];
+}
+
+export type RecommendPremiumAlternativesParams =
+  | {
+      jalur: "snbt";
+      userInput: SnbtScoreInput;
+      pilihan1Kode: string;
+      pilihan2Kode?: string | null;
+      dataset?: readonly ProdiIndexItem[];
+    }
+  | {
+      jalur: "snbp";
+      userInput: Omit<SnbpProfileInput, "hasAlumni">;
+      pilihan1HasAlumni: boolean;
+      pilihan2HasAlumni: boolean;
+      pilihan1Kode: string;
+      pilihan2Kode?: string | null;
+      dataset?: readonly ProdiIndexItem[];
+    };
 
 export type RecommendAlternativesParams =
   | {
@@ -435,4 +481,248 @@ export function recommendAlternatives(
   }
 
   return selected;
+}
+
+// ---------------------------------------------------------------------------
+// F8 & F9: Premium 10 Alternatif (5+5 Dua Rumpun) & Simulator Rentang
+// ---------------------------------------------------------------------------
+
+/**
+ * Menghitung rentang estimasi peluang lolos minimal satu pilihan:
+ * - Batas bawah: max(P1, P2) (asumsi korelasi penuh, karena skor sama)
+ * - Batas atas: 1 - (1 - P1)(1 - P2) (asumsi independen, terlalu optimistis)
+ * Simetris terhadap urutan P1 <-> P2.
+ */
+export function calculateCombinedChanceRange(
+  p1: number,
+  p2: number | null
+): CombinedChanceRange {
+  if (p2 === null || !Number.isFinite(p2)) {
+    const single = round2(p1);
+    return { lower: single, upper: single, hasTwoChoices: false };
+  }
+
+  const lower = round2(Math.max(p1, p2));
+  const upper = round2((1 - (1 - p1 / 100) * (1 - p2 / 100)) * 100);
+  return { lower, upper, hasTwoChoices: true };
+}
+
+function sortSafeAlternatives(
+  list: AlternativeRecommendation[]
+): AlternativeRecommendation[] {
+  return list.sort(
+    (a, b) =>
+      b.prediction.referenceScore - a.prediction.referenceScore ||
+      b.prediction.probability - a.prediction.probability ||
+      a.prodi.kode_prodi.localeCompare(b.prodi.kode_prodi)
+  );
+}
+
+function sortTargetAlternatives(
+  list: AlternativeRecommendation[]
+): AlternativeRecommendation[] {
+  return list.sort(
+    (a, b) =>
+      b.prediction.probability - a.prediction.probability ||
+      b.prediction.referenceScore - a.prediction.referenceScore ||
+      a.prodi.kode_prodi.localeCompare(b.prodi.kode_prodi)
+  );
+}
+
+/**
+ * Mengembalikan hingga 10 alternatif untuk fitur berbayar (F8):
+ * - Jika rumpun P1 & P2 berbeda: 5 dari rumpun P1 + 5 dari rumpun P2 tanpa duplikat,
+ *   sisa kekurangan diisi dari sisi lain.
+ * - Jika rumpun sama atau P2 kosong: hingga 10 dari rumpun tersebut.
+ * - Urutan akhir deterministik dan invarian terhadap penukaran P1 <-> P2.
+ */
+export function recommendPremiumAlternatives(
+  params: RecommendPremiumAlternativesParams
+): PremiumAlternativeRecommendation[] {
+  const dataset = params.dataset ?? DATASET_ITEMS;
+  const pilihan1 = dataset.find(
+    (item) => item.kode_prodi === params.pilihan1Kode
+  );
+  if (!pilihan1) {
+    return [];
+  }
+
+  const pilihan2 = params.pilihan2Kode
+    ? dataset.find((item) => item.kode_prodi === params.pilihan2Kode) ?? null
+    : null;
+
+  const excludedCodes = new Set<string>([params.pilihan1Kode]);
+  if (params.pilihan2Kode) {
+    excludedCodes.add(params.pilihan2Kode);
+  }
+
+  const targetRumpuns =
+    pilihan2 && pilihan2.rumpun !== pilihan1.rumpun
+      ? [pilihan1.rumpun, pilihan2.rumpun].sort((a, b) => a.localeCompare(b))
+      : [pilihan1.rumpun];
+
+  const evaluateCandidate = (
+    candidate: ProdiIndexItem
+  ): AlternativeRecommendation | null => {
+    if (params.jalur === "snbt") {
+      const target = toSnbtTarget(candidate);
+      if (!target) return null;
+      return {
+        prodi: candidate,
+        prediction: predictSnbt(params.userInput, target),
+      };
+    }
+
+    const target = toSnbpTarget(candidate);
+    if (!target) return null;
+    let hasAlumni = false;
+    if (candidate.id_ptn === pilihan1.id_ptn) {
+      hasAlumni = params.pilihan1HasAlumni;
+    } else if (pilihan2 && candidate.id_ptn === pilihan2.id_ptn) {
+      hasAlumni = params.pilihan2HasAlumni;
+    }
+
+    return {
+      prodi: candidate,
+      prediction: predictSnbp(
+        { ...params.userInput, hasAlumni },
+        target
+      ),
+    };
+  };
+
+  const candidatesByRumpun = new Map<string, AlternativeRecommendation[]>();
+  for (const rumpun of targetRumpuns) {
+    const safeList: AlternativeRecommendation[] = [];
+    const targetList: AlternativeRecommendation[] = [];
+
+    for (const candidate of dataset) {
+      if (excludedCodes.has(candidate.kode_prodi)) continue;
+      if (candidate.rumpun !== rumpun) continue;
+
+      const evaluated = evaluateCandidate(candidate);
+      if (!evaluated) continue;
+
+      if (evaluated.prediction.status === "safe") {
+        safeList.push(evaluated);
+      } else if (evaluated.prediction.status === "target") {
+        targetList.push(evaluated);
+      }
+    }
+
+    sortSafeAlternatives(safeList);
+    sortTargetAlternatives(targetList);
+    candidatesByRumpun.set(rumpun, [...safeList, ...targetList]);
+  }
+
+  const maxTotal = APP_CONFIG.recommender.premiumMaxAlternatives;
+  const perRumpun =
+    targetRumpuns.length === 1
+      ? maxTotal
+      : APP_CONFIG.recommender.premiumPerRumpun;
+
+  const picked = new Map<string, AlternativeRecommendation>();
+
+  for (const rumpun of targetRumpuns) {
+    const list = candidatesByRumpun.get(rumpun) ?? [];
+    let count = 0;
+    for (const item of list) {
+      if (count >= perRumpun) break;
+      if (picked.has(item.prodi.kode_prodi)) continue;
+      picked.set(item.prodi.kode_prodi, item);
+      count += 1;
+    }
+  }
+
+  // Backfill jika salah satu rumpun kurang dari kuota per-rumpun
+  if (picked.size < maxTotal && targetRumpuns.length > 1) {
+    const overflowPool: AlternativeRecommendation[] = [];
+    for (const rumpun of targetRumpuns) {
+      for (const item of candidatesByRumpun.get(rumpun) ?? []) {
+        if (!picked.has(item.prodi.kode_prodi)) {
+          overflowPool.push(item);
+        }
+      }
+    }
+    const overflowSafe = sortSafeAlternatives(
+      overflowPool.filter((i) => i.prediction.status === "safe")
+    );
+    const overflowTarget = sortTargetAlternatives(
+      overflowPool.filter((i) => i.prediction.status === "target")
+    );
+    for (const item of [...overflowSafe, ...overflowTarget]) {
+      if (picked.size >= maxTotal) break;
+      picked.set(item.prodi.kode_prodi, item);
+    }
+  }
+
+  // Urutkan hasil akhir: Aman dulu (acuan menurun), lalu Moderat (peluang menurun)
+  const finalSafe = sortSafeAlternatives(
+    Array.from(picked.values()).filter((i) => i.prediction.status === "safe")
+  );
+  const finalTarget = sortTargetAlternatives(
+    Array.from(picked.values()).filter((i) => i.prediction.status === "target")
+  );
+
+  return [...finalSafe, ...finalTarget].map(({ prodi, prediction }) => {
+    const targets: TargetScoreResult[] =
+      params.jalur === "snbt"
+        ? APP_CONFIG.recommender.targetProbabilities.map((prob) =>
+            calculateRequiredScore({
+              jalur: "snbt",
+              referenceScore: prediction.referenceScore,
+              userScore: prediction.userScore,
+              targetProbability: prob,
+              acuanDibatasi: prodi.snbt.tersedia
+                ? prodi.snbt.acuan_dibatasi ?? null
+                : null,
+            })
+          )
+        : [];
+
+    const trend =
+      params.jalur === "snbt"
+        ? prodi.snbt.tersedia
+          ? prodi.snbt.tren_peminat ?? null
+          : null
+        : prodi.snbp.tersedia
+          ? prodi.snbp.tren_peminat ?? null
+          : null;
+
+    return {
+      prodi,
+      prediction,
+      targets,
+      trend,
+    };
+  });
+}
+
+export function buildSimulatorOptions(
+  p1Prediction: PredictionResult,
+  p2Prediction: PredictionResult | null,
+  premiumAlternatives: readonly PremiumAlternativeRecommendation[]
+): SimulatorSummary {
+  const currentRange = calculateCombinedChanceRange(
+    p1Prediction.probability,
+    p2Prediction?.probability ?? null
+  );
+
+  const options: SimulatorOption[] = premiumAlternatives.map((alt) => ({
+    prodi: alt.prodi,
+    prediction: alt.prediction,
+    replaceP1Range: calculateCombinedChanceRange(
+      alt.prediction.probability,
+      p2Prediction?.probability ?? null
+    ),
+    replaceP2Range: calculateCombinedChanceRange(
+      p1Prediction.probability,
+      alt.prediction.probability
+    ),
+  }));
+
+  return {
+    currentRange,
+    options,
+  };
 }

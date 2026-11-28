@@ -1,4 +1,5 @@
 export { BentoBenefits } from "./BentoBenefits";
+export { ChoiceSimulator, type ChoiceSimulatorProps } from "./ChoiceSimulator";
 export { FaqSection, type FaqSectionProps } from "./FaqSection";
 export { Footer } from "./Footer";
 export { FreeInsightsCard, type FreeInsightsCardProps } from "./FreeInsightsCard";
@@ -15,5 +16,6 @@ export {
   type PredictionFormPayload,
   type PredictionFormProps,
 } from "./PredictionForm";
+export { PremiumTable, type PremiumTableProps } from "./PremiumTable";
 export { TrenChart, type TrenChartProps, type TrenTargetItem } from "./TrenChart";
 export { UnlockedAnalysis, type UnlockedAnalysisProps } from "./UnlockedAnalysis";

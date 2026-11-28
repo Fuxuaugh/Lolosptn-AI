@@ -50,6 +50,17 @@ export function Footer() {
                 {copy.nav.links.faq}
               </Link>
             </li>
+            <li>
+              <Link
+                href="/syarat"
+                className={cn(
+                  "inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg px-3 text-xs font-bold text-fg-muted transition-colors hover:text-brand sm:text-sm",
+                  focusRing
+                )}
+              >
+                {copy.nav.links.syarat}
+              </Link>
+            </li>
           </ul>
         </nav>
       </div>

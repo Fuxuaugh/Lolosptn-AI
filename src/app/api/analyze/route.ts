@@ -1,21 +1,15 @@
 /**
- * POST /api/analyze — Server-side Paywall, F5 Recommender, & F6 Gemini AI Advisor.
+ * POST /api/analyze — Server-side Paywall, F5/F8 Recommender, F9 Simulator, & F6 Gemini AI Advisor.
  *
- * Urutan pemrosesan ketat (PRD Bagian 5 F4):
- *   1. Parse JSON & validasi kode akses terhadap `ACCESS_CODES` (401 jika salah/kosong).
- *   2. Validasi seluruh body input (400 jika tidak valid).
- *   3. Cek rate limit per IP-hash sha256(ip + IP_HASH_SALT) (429 jika terlampaui).
- *   4. Cek cache (kunci = input dibulatkan + dataset_version + GEMINI_MODEL).
- *      Cache hit -> kembalikan hasil TANPA mengurangi kuota kode akses.
- *   5. Cache miss -> cek kuota kode < ACCESS_CODE_MAX_USES (403 jika habis).
- *   6. Hitung F2 & F5 (dari static import `data/index.json`) lalu panggil Gemini API
- *      dengan payload anonim (zero PII) & timeout 12 detik.
- *   7. Gemini berhasil -> simpan cache (24 jam), naikkan pemakaian kode, return 200 (isFallback: false).
- *      Gemini gagal/timeout/key kosong -> pakai `fallback.ts`, JANGAN cache,
- *      JANGAN kurangi kuota kode, return 200 (isFallback: true) dengan F5 tetap utuh.
+ * Mendukung dua mode:
+ * - `mode: "simulate"` -> Verifikasi kode akses (Redis atomik / legacy), hitung F2, F5, F8 (10 prodi +
+ *   target 60/75/90% + tren), dan F9 (simulator rentang), TANPA memanggil Gemini & TANPA memotong jatah AI.
+ * - `mode: "ai"` (default, kompatibel penuh) -> Selain data deterministik di atas, cek cache kasar
+ *   (hit tidak mengurangi kuota), pesan jatah AI secara atomik, cek kuota harian global, panggil Gemini
+ *   (dengan fallback model saat 429), atau fallback.ts (+ refund jatah AI) bila gagal.
  */
 
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import {
   APP_CONFIG,
@@ -34,14 +28,31 @@ import {
   type ChoicePredictionSummary,
 } from "@/lib/fallback";
 import {
+  buildArrangementKey,
+  checkFailedCodeRateLimit,
+  recordFailedCodeAttempt,
+  refundAiCredit,
+  reserveAiCredit,
+  toAccessSummaryClient,
+  verifyAndActivateAccessCode,
+  type AccessSummaryClient,
+} from "@/lib/access";
+import {
+  buildSimulatorOptions,
+  calculateCombinedChanceRange,
+  calculateRequiredScore,
   calculateSnbtUserScore,
   predictSnbp,
   predictSnbt,
   recommendAlternatives,
+  recommendPremiumAlternatives,
   toSnbpTarget,
   toSnbtTarget,
   type AlternativeRecommendation,
+  type CombinedChanceRange,
   type PredictionResult,
+  type PremiumAlternativeRecommendation,
+  type SimulatorSummary,
   type SnbpProfileInput,
   type SnbtScoreInput,
 } from "@/lib/prediction";
@@ -50,14 +61,12 @@ import {
   checkRateLimit,
   extractClientIp,
   getCache,
-  getCodeUsage,
+  getCounterInfo,
   hashIp,
-  incrementCodeUsage,
+  incrCounter,
   setCache,
 } from "@/lib/redis";
 
-const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
-const DEFAULT_MAX_CODE_USES = 50;
 const GEMINI_TIMEOUT_MS = 25_000;
 const GEMINI_MAX_OUTPUT_TOKENS = 3072;
 
@@ -79,92 +88,70 @@ const SYSTEM_PROMPT = [
   "Kamu adalah mentor pendidikan dan penasihat strategi seleksi masuk PTN Indonesia (SNBP & SNBT) di LolosPTN.AI.",
   "Gunakan sapaan konsisten 'kamu' (DILARANG memakai 'Anda') dengan nada hangat, lugas, suportif, dan objektif.",
   "ATURAN WAJIB:",
-  "1. DILARANG mengubah, membulatkan secara keliru, atau mengarang angka apa pun. Gunakan HANYA angka persis dari data yang diberikan.",
+  "1. DILARANG mengubah, menghitung ulang, atau mengarang angka apa pun. Gunakan HANYA angka persis dari data yang diberikan (termasuk skor target bila ada).",
   "2. Wajib tulis tepat 3 paragraf utuh dalam Bahasa Indonesia (total sekitar 180–250 kata), dipisahkan satu baris kosong antar paragraf.",
-  "3. Paragraf 1: Evaluasi posisi skor UTBK atau nilai komposit rapormu terhadap Pilihan 1 dan Pilihan 2 (jika ada) berdasarkan angka peluang, rentang estimasi, dan statusnya.",
-  "4. Paragraf 2: Analisis strategi urutan pilihan, risiko persaingan, serta catatan penting yang relevan (misalnya syarat portofolio, data historis terbatas, atau peran rekam jejak alumni).",
-  "5. Paragraf 3: Saran konkret memanfaatkan rekomendasi prodi alternatif yang tersedia dan langkah taktis menghadapi seleksi, termasuk target peningkatan yang realistis.",
-  "6. Konteks jalur seleksi: khusus jalur SNBP, wajib sertakan catatan singkat di Paragraf 2 atau 3 bahwa selain konsistensi rapor, PDSS, dan indeks sekolah, kelulusan juga dipengaruhi validasi nilai TKA (Tes Kemampuan Akademik) sesuai ketentuan SNPMB terbaru. Untuk jalur SNBT, tetap fokus pada skor UTBK dan strategi urutan pilihan, dan JANGAN menyebut TKA.",
-  "7. DILARANG KERAS menggunakan format Markdown apa pun (tanpa *, **, _, #, `, blok kode, bullet list, atau penomoran daftar). Tulis murni sebagai paragraf teks polos.",
-  "8. Wajib gunakan istilah status Bahasa Indonesia (Aman, Moderat, Spekulatif). DILARANG menulis kata bahasa Inggris safe, target, atau reach.",
-  "9. DILARANG menyebut kode fitur internal (seperti F2, F5, F6) dan DILARANG mengulang nama field teknis/JSON secara literal (seperti 'skor pengguna', 'peluang persen sebesar ... persen', atau 'rentang sensitivitas persen'). Tulis secara natural, misalnya 'nilai komposit rapormu 93,8', 'peluang sekitar 99,06%', 'rentang estimasi 98,5%–99,41%', dan 'rekomendasi prodi alternatif'.",
-  "10. Tutup dengan disclaimer singkat bahwa angka probabilitas merupakan estimasi statistik berbasis data historis, bukan hasil resmi SNPMB.",
+  "3. Paragraf 1: Evaluasi posisi skor UTBK atau nilai komposit rapormu terhadap Pilihan 1 dan Pilihan 2 (jika ada). Jika ada rentang peluang gabungan dua pilihan, WAJIB sebutkan sebagai rentang (bukan satu angka pasti) dan jelaskan bahwa itu perkiraan kasar.",
+  "4. Paragraf 2: Analisis strategi kombinasi pilihan dan risikonya. TEGASKAN bahwa menukar urutan Pilihan 1 dan Pilihan 2 tidak mengubah peluang total — urutan hanya menentukan prioritas prodi jika memenuhi keduanya; hanya mengganti prodi yang mengubah peluang total.",
+  "5. Paragraf 3: Saran konkret memanfaatkan rekomendasi prodi alternatif yang tersedia dan langkah taktis yang realistis.",
+  "6. Konteks jalur seleksi: khusus jalur SNBP, DILARANG menyarankan untuk menaikkan nilai rapor semester 1–5 karena nilai sudah tetap; fokus pada kecocokan pilihan, status eligibilitas, validasi nilai TKA (Tes Kemampuan Akademik), syarat portofolio, dan catat bahwa aturan SNBP 2027 menunggu juknis resmi SNPMB serta model SNBP belum terkalibrasi. Untuk jalur SNBT, tetap fokus pada skor UTBK dan target skor yang diberikan, dan JANGAN menyebut TKA.",
+  "7. ATURAN NETRALITAS: DILARANG menyebut, mempromosikan, atau merekomendasikan bimbel, platform tryout, kelas, atau produk pihak ketiga mana pun.",
+  "8. DILARANG KERAS menggunakan format Markdown apa pun (tanpa *, **, _, #, `, blok kode, bullet list, atau penomoran daftar). Tulis murni sebagai paragraf teks polos.",
+  "9. Wajib gunakan istilah status Bahasa Indonesia (Aman, Moderat, Spekulatif). DILARANG menulis kata bahasa Inggris safe, target, atau reach.",
+  "10. DILARANG menyebut kode fitur internal (seperti F2, F5, F6, F8, F9) dan DILARANG mengulang nama field teknis/JSON secara literal. Tutup dengan disclaimer singkat bahwa angka probabilitas merupakan estimasi statistik berbasis data historis, bukan hasil resmi SNPMB.",
 ].join("\n");
 
 // ---------------------------------------------------------------------------
 // Tipe Validated Request & Response
 // ---------------------------------------------------------------------------
 
+export type AnalyzeMode = "simulate" | "ai";
+
 type ValidatedAnalyzePayload =
   | {
-    jalur: "snbt";
-    pilihan1: ProdiIndexItem;
-    pilihan2: ProdiIndexItem | null;
-    snbtInput: SnbtScoreInput;
-  }
+      mode: AnalyzeMode;
+      jalur: "snbt";
+      pilihan1: ProdiIndexItem;
+      pilihan2: ProdiIndexItem | null;
+      snbtInput: SnbtScoreInput;
+    }
   | {
-    jalur: "snbp";
-    pilihan1: ProdiIndexItem;
-    pilihan2: ProdiIndexItem | null;
-    snbpProfile: Omit<SnbpProfileInput, "hasAlumni">;
-    pilihan1HasAlumni: boolean;
-    pilihan2HasAlumni: boolean;
-  };
+      mode: AnalyzeMode;
+      jalur: "snbp";
+      pilihan1: ProdiIndexItem;
+      pilihan2: ProdiIndexItem | null;
+      snbpProfile: Omit<SnbpProfileInput, "hasAlumni">;
+      pilihan1HasAlumni: boolean;
+      pilihan2HasAlumni: boolean;
+    };
 
-interface CachedAnalyzeResult {
-  alternatives: AlternativeRecommendation[];
+interface CachedAiOnlyResult {
   analysis: string;
 }
 
 export interface AnalyzeResponseBody {
   alternatives: AlternativeRecommendation[];
-  analysis: string;
+  premiumAlternatives: PremiumAlternativeRecommendation[];
+  combinedRange: CombinedChanceRange;
+  simulatorOptions: SimulatorSummary;
+  analysis: string | null;
   cached: boolean;
   isFallback: boolean;
+  accessMeta?: AccessSummaryClient;
 }
 
 // ---------------------------------------------------------------------------
-// Helpers Validasi & Keamanan
+// Helpers Validasi
 // ---------------------------------------------------------------------------
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function sha256Buffer(value: string): Buffer {
-  return createHash("sha256").update(value).digest();
-}
-
-function verifyAccessCode(provided: unknown): string | null {
-  if (typeof provided !== "string") return null;
-  const trimmed = provided.trim();
-  if (!trimmed) return null;
-
-  const configured = (process.env.ACCESS_CODES ?? "")
-    .split(",")
-    .map((code) => code.trim())
-    .filter(Boolean);
-
-  if (configured.length === 0) return null;
-
-  const providedHash = sha256Buffer(trimmed);
-  for (const validCode of configured) {
-    const validHash = sha256Buffer(validCode);
-    if (timingSafeEqual(providedHash, validHash)) {
-      return validCode;
-    }
-  }
-
-  return null;
-}
-
-function parseMaxCodeUses(): number {
-  const raw = Number(process.env.ACCESS_CODE_MAX_USES);
-  if (Number.isInteger(raw) && raw > 0) return raw;
-  return DEFAULT_MAX_CODE_USES;
-}
-
-function isFiniteInRange(value: unknown, min: number, max: number): value is number {
+function isFiniteInRange(
+  value: unknown,
+  min: number,
+  max: number
+): value is number {
   return (
     typeof value === "number" &&
     Number.isFinite(value) &&
@@ -175,7 +162,17 @@ function isFiniteInRange(value: unknown, min: number, max: number): value is num
 
 function validatePayload(
   body: Record<string, unknown>
-): { ok: true; data: ValidatedAnalyzePayload } | { ok: false; error: string } {
+):
+  | { ok: true; data: ValidatedAnalyzePayload }
+  | { ok: false; error: string } {
+  let mode: AnalyzeMode = "ai";
+  if (body.mode !== undefined) {
+    if (body.mode !== "simulate" && body.mode !== "ai") {
+      return { ok: false, error: "Field 'mode' harus 'simulate' atau 'ai'." };
+    }
+    mode = body.mode;
+  }
+
   const jalur = body.jalur;
   if (jalur !== "snbt" && jalur !== "snbp") {
     return { ok: false, error: "Field 'jalur' harus 'snbt' atau 'snbp'." };
@@ -196,7 +193,11 @@ function validatePayload(
   }
 
   let pilihan2: ProdiIndexItem | null = null;
-  if (body.pilihan2Kode !== undefined && body.pilihan2Kode !== null && body.pilihan2Kode !== "") {
+  if (
+    body.pilihan2Kode !== undefined &&
+    body.pilihan2Kode !== null &&
+    body.pilihan2Kode !== ""
+  ) {
     if (typeof body.pilihan2Kode !== "string") {
       return { ok: false, error: "Field 'pilihan2Kode' harus berupa string." };
     }
@@ -211,7 +212,8 @@ function validatePayload(
     if (!found2 || !found2[jalur].tersedia) {
       return {
         ok: false,
-        error: "Pilihan 2 tidak ditemukan atau tidak tersedia pada jalur terpilih.",
+        error:
+          "Pilihan 2 tidak ditemukan atau tidak tersedia pada jalur terpilih.",
       };
     }
     pilihan2 = found2;
@@ -221,7 +223,10 @@ function validatePayload(
     const { min, max, subtestCount } = APP_CONFIG.inputBounds.snbt;
     const rawSnbt = body.snbtInput;
     if (!isRecord(rawSnbt)) {
-      return { ok: false, error: "Field 'snbtInput' wajib diisi untuk jalur SNBT." };
+      return {
+        ok: false,
+        error: "Field 'snbtInput' wajib diisi untuk jalur SNBT.",
+      };
     }
 
     if (rawSnbt.mode === "average") {
@@ -234,6 +239,7 @@ function validatePayload(
       return {
         ok: true,
         data: {
+          mode,
           jalur: "snbt",
           pilihan1,
           pilihan2,
@@ -256,10 +262,14 @@ function validatePayload(
       return {
         ok: true,
         data: {
+          mode,
           jalur: "snbt",
           pilihan1,
           pilihan2,
-          snbtInput: { mode: "subtests", subtests: rawSnbt.subtests as number[] },
+          snbtInput: {
+            mode: "subtests",
+            subtests: rawSnbt.subtests as number[],
+          },
         },
       };
     }
@@ -333,6 +343,7 @@ function validatePayload(
   return {
     ok: true,
     data: {
+      mode,
       jalur: "snbp",
       pilihan1,
       pilihan2,
@@ -352,11 +363,15 @@ function validatePayload(
 }
 
 // ---------------------------------------------------------------------------
-// Cache Key & Gemini Client (Zero PII)
+// Cache Key Kasar (hemat kuota free tier) & Gemini Client (Zero PII)
 // ---------------------------------------------------------------------------
 
-function round1(n: number): number {
-  return Math.round(n * 10) / 10;
+function roundNearestTen(n: number): number {
+  return Math.round(n / 10) * 10;
+}
+
+function roundHalf(n: number): number {
+  return Math.round(n * 2) / 2;
 }
 
 function buildCacheKey(
@@ -366,38 +381,52 @@ function buildCacheKey(
   const normalized =
     payload.jalur === "snbt"
       ? {
-        jalur: "snbt",
-        p1: payload.pilihan1.kode_prodi,
-        p2: payload.pilihan2?.kode_prodi ?? null,
-        score: Math.round(calculateSnbtUserScore(payload.snbtInput)),
-        datasetVersion: DATASET_VERSION,
-        model: geminiModel,
-      }
+          jalur: "snbt",
+          p1: payload.pilihan1.kode_prodi,
+          p2: payload.pilihan2?.kode_prodi ?? null,
+          score: roundNearestTen(calculateSnbtUserScore(payload.snbtInput)),
+          datasetVersion: DATASET_VERSION,
+          model: geminiModel,
+        }
       : {
-        jalur: "snbp",
-        p1: payload.pilihan1.kode_prodi,
-        p2: payload.pilihan2?.kode_prodi ?? null,
-        rapor: round1(payload.snbpProfile.raporAverage),
-        mapel: round1(payload.snbpProfile.mapelPendukungAverage),
-        akreditasi: payload.snbpProfile.akreditasi,
-        prestasi: payload.snbpProfile.prestasi,
-        alumni1: payload.pilihan1HasAlumni,
-        alumni2: payload.pilihan2 ? payload.pilihan2HasAlumni : false,
-        datasetVersion: DATASET_VERSION,
-        model: geminiModel,
-      };
+          jalur: "snbp",
+          p1: payload.pilihan1.kode_prodi,
+          p2: payload.pilihan2?.kode_prodi ?? null,
+          rapor: roundHalf(payload.snbpProfile.raporAverage),
+          mapel: roundHalf(payload.snbpProfile.mapelPendukungAverage),
+          akreditasi: payload.snbpProfile.akreditasi,
+          prestasi: payload.snbpProfile.prestasi,
+          alumni1: payload.pilihan1HasAlumni,
+          alumni2: payload.pilihan2 ? payload.pilihan2HasAlumni : false,
+          datasetVersion: DATASET_VERSION,
+          model: geminiModel,
+        };
 
   const digest = createHash("sha256")
     .update(JSON.stringify(normalized))
     .digest("hex");
 
-  return `lolosptn:analyze:${digest}`;
+  return `lolosptn:analyze:v2:${digest}`;
 }
 
 function formatAnonymousChoice(
+  jalur: Jalur,
   prodi: ProdiIndexItem,
   prediction: PredictionResult
 ) {
+  const target75 =
+    jalur === "snbt"
+      ? calculateRequiredScore({
+          jalur: "snbt",
+          referenceScore: prediction.referenceScore,
+          userScore: prediction.userScore,
+          targetProbability: APP_CONFIG.statusThresholds.safe,
+          acuanDibatasi: prodi.snbt.tersedia
+            ? prodi.snbt.acuan_dibatasi ?? null
+            : null,
+        })
+      : null;
+
   return {
     ptn: prodi.nama_ptn,
     prodi: prodi.nama,
@@ -408,6 +437,13 @@ function formatAnonymousChoice(
     rentang_estimasi: `${prediction.pLow}%–${prediction.pHigh}%`,
     status: STATUS_LABEL_ID[prediction.status],
     data_terbatas: prediction.isUncertain,
+    ...(target75
+      ? {
+          target_skor_aman_75: target75.isOutOfScale
+            ? "Di luar skala (> 1000)"
+            : target75.requiredScore,
+        }
+      : {}),
   };
 }
 
@@ -416,14 +452,6 @@ function buildGeminiEndpoint(model: string): string {
   return `https://generativelanguage.googleapis.com/v1beta/models/${encodedModel}:generateContent`;
 }
 
-/**
- * Menyusun `generationConfig` sesuai generasi model Gemini:
- * - Gemini 3 (`gemini-3*`): pakai `thinkingLevel: "low"` dan JANGAN kirim
- *   `temperature < 1.0` (berisiko looping/hang).
- * - Gemini 2.5 (`gemini-2.5*`): pakai `thinkingBudget` (0 untuk Flash,
- *   128 untuk Pro) dengan `temperature: 0.4`.
- * - Model lama (2.0/1.5): hanya `temperature: 0.4` & `maxOutputTokens`.
- */
 function buildGenerationConfig(
   normalizedModel: string
 ): Record<string, unknown> {
@@ -449,44 +477,12 @@ function buildGenerationConfig(
   return config;
 }
 
-async function callGeminiAdvisor(params: {
-  model: string;
-  jalur: Jalur;
-  pilihan1: ChoicePredictionSummary;
-  pilihan2: ChoicePredictionSummary | null;
-  alternatives: readonly AlternativeRecommendation[];
-}): Promise<string | null> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
-    console.error(
-      "[/api/analyze] Gemini gagal: GEMINI_API_KEY kosong atau tidak terbaca dari environment."
-    );
-    return null;
-  }
-
-  const normalizedModel = params.model.trim().replace(/^models\//, "");
-
-  // Payload anonim (zero PII): hanya jalur, angka skor/prediksi, dan prodi
-  const anonymousPayload = {
-    jalur: params.jalur.toUpperCase(),
-    nilai: params.pilihan1.prediction.userScore,
-    pilihan_1: formatAnonymousChoice(
-      params.pilihan1.prodi,
-      params.pilihan1.prediction
-    ),
-    pilihan_2: params.pilihan2
-      ? formatAnonymousChoice(params.pilihan2.prodi, params.pilihan2.prediction)
-      : null,
-    rekomendasi_alternatif: params.alternatives.map((alt) => ({
-      ptn: alt.prodi.nama_ptn,
-      prodi: alt.prodi.nama,
-      jenjang: alt.prodi.jenjang,
-      acuan: alt.prediction.referenceScore,
-      peluang: `${alt.prediction.probability}%`,
-      status: STATUS_LABEL_ID[alt.prediction.status],
-    })),
-  };
-
+async function callSingleGeminiModel(
+  apiKey: string,
+  model: string,
+  anonymousPayload: Record<string, unknown>
+): Promise<{ text: string | null; status?: number }> {
+  const normalizedModel = model.trim().replace(/^models\//, "");
   const generationConfig = buildGenerationConfig(normalizedModel);
   const startedAt = Date.now();
 
@@ -495,7 +491,6 @@ async function callGeminiAdvisor(params: {
 
   try {
     const endpoint = buildGeminiEndpoint(normalizedModel);
-
     const response = await fetch(endpoint, {
       method: "POST",
       headers: {
@@ -533,7 +528,7 @@ async function callGeminiAdvisor(params: {
         endpointHost: new URL(endpoint).host,
         body: errorBody.slice(0, 1000),
       });
-      return null;
+      return { text: null, status: response.status };
     }
 
     const json = (await response.json()) as {
@@ -562,10 +557,10 @@ async function callGeminiAdvisor(params: {
         finishReason: candidate?.finishReason ?? null,
         blockReason: json.promptFeedback?.blockReason ?? null,
       });
-      return null;
+      return { text: null, status: response.status };
     }
 
-    return text;
+    return { text, status: response.status };
   } catch (error) {
     console.error("[/api/analyze] Gemini gagal:", {
       model: normalizedModel,
@@ -575,10 +570,100 @@ async function callGeminiAdvisor(params: {
           ? { name: error.name, message: error.message }
           : String(error),
     });
-    return null;
+    return { text: null };
   } finally {
     clearTimeout(timeout);
   }
+}
+
+async function callGeminiAdvisor(params: {
+  model: string;
+  fallbackModel: string;
+  jalur: Jalur;
+  pilihan1: ChoicePredictionSummary;
+  pilihan2: ChoicePredictionSummary | null;
+  combinedRange: CombinedChanceRange;
+  alternatives: readonly AlternativeRecommendation[];
+}): Promise<string | null> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    console.error(
+      "[/api/analyze] Gemini gagal: GEMINI_API_KEY kosong atau tidak terbaca dari environment."
+    );
+    return null;
+  }
+
+  // Payload anonim (zero PII): hanya jalur, angka skor/prediksi, dan prodi
+  const anonymousPayload = {
+    jalur: params.jalur.toUpperCase(),
+    nilai: params.pilihan1.prediction.userScore,
+    pilihan_1: formatAnonymousChoice(
+      params.jalur,
+      params.pilihan1.prodi,
+      params.pilihan1.prediction
+    ),
+    pilihan_2: params.pilihan2
+      ? formatAnonymousChoice(
+          params.jalur,
+          params.pilihan2.prodi,
+          params.pilihan2.prediction
+        )
+      : null,
+    ...(params.combinedRange.hasTwoChoices
+      ? {
+          rentang_peluang_gabungan: `${params.combinedRange.lower}%–${params.combinedRange.upper}%`,
+        }
+      : {}),
+    rekomendasi_alternatif: params.alternatives.map((alt) => ({
+      ptn: alt.prodi.nama_ptn,
+      prodi: alt.prodi.nama,
+      jenjang: alt.prodi.jenjang,
+      acuan: alt.prediction.referenceScore,
+      peluang: `${alt.prediction.probability}%`,
+      status: STATUS_LABEL_ID[alt.prediction.status],
+    })),
+  };
+
+  const primary = await callSingleGeminiModel(
+    apiKey,
+    params.model,
+    anonymousPayload
+  );
+  if (primary.text) {
+    return primary.text;
+  }
+
+  const normalizedPrimary = params.model.trim().replace(/^models\//, "");
+  const normalizedFallback = params.fallbackModel
+    .trim()
+    .replace(/^models\//, "");
+
+  if (
+    primary.status === 429 &&
+    normalizedFallback &&
+    normalizedFallback !== normalizedPrimary
+  ) {
+    const retry = await callSingleGeminiModel(
+      apiKey,
+      normalizedFallback,
+      anonymousPayload
+    );
+    if (retry.text) {
+      return retry.text;
+    }
+  }
+
+  return null;
+}
+
+function parseDailyGeminiLimit(): number {
+  const raw = Number(process.env.GEMINI_DAILY_LIMIT);
+  if (Number.isInteger(raw) && raw > 0) return raw;
+  return APP_CONFIG.gemini.defaultDailyLimit;
+}
+
+function getTodayUtcKey(): string {
+  return `lolosptn:gemini:daily:${new Date().toISOString().slice(0, 10)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -603,24 +688,77 @@ export async function POST(request: Request) {
     );
   }
 
-  // (a) Validasi kode akses terhadap ACCESS_CODES (401 jika salah/kosong)
-  const validCode = verifyAccessCode(rawBody.accessCode);
-  if (!validCode) {
+  const ipHash = hashIp(extractClientIp(request));
+
+  // (a) Rate limit percobaan kode gagal (anti brute-force)
+  const failLimit = await checkFailedCodeRateLimit(ipHash);
+  if (!failLimit.allowed) {
     return NextResponse.json(
-      { error: "Kode akses tidak valid." },
+      { error: "Terlalu banyak percobaan kode gagal. Coba lagi nanti." },
+      {
+        status: 429,
+        headers: { "Retry-After": String(failLimit.resetInSeconds) },
+      }
+    );
+  }
+
+  if (
+    typeof rawBody.accessCode !== "string" ||
+    !rawBody.accessCode.trim()
+  ) {
+    await recordFailedCodeAttempt(ipHash);
+    return NextResponse.json(
+      { error: "Kode akses tidak valid.", errorCode: "invalid_code" },
       { status: 401 }
     );
   }
 
-  // Validasi body input (400 jika tidak valid)
+  // (b) Validasi payload input (400 jika tidak valid)
   const validated = validatePayload(rawBody);
   if (!validated.ok) {
     return NextResponse.json({ error: validated.error }, { status: 400 });
   }
   const payload = validated.data;
 
-  // (b) Rate limit per IP-hash (429 jika melebihi batas)
-  const ipHash = hashIp(extractClientIp(request));
+  // (c) Verifikasi & aktivasi atomik kode akses (Redis / legacy env)
+  const arrangementKey = buildArrangementKey(
+    payload.jalur,
+    payload.pilihan1.kode_prodi,
+    payload.pilihan2?.kode_prodi ?? null
+  );
+  const verified = await verifyAndActivateAccessCode({
+    rawCode: rawBody.accessCode,
+    arrangementKey,
+  });
+
+  if (!verified.ok) {
+    if (verified.reason === "invalid") {
+      await recordFailedCodeAttempt(ipHash);
+      return NextResponse.json(
+        { error: "Kode akses tidak valid.", errorCode: "invalid_code" },
+        { status: 401 }
+      );
+    }
+    if (verified.reason === "expired") {
+      return NextResponse.json(
+        {
+          error: "Masa berlaku kode akses sudah berakhir.",
+          errorCode: "expired",
+        },
+        { status: 403 }
+      );
+    }
+    return NextResponse.json(
+      {
+        error:
+          "Kode Sekali Cek terkunci pada susunan pilihan pertamamu. Mengubah skor diperbolehkan, tetapi mengganti prodi atau jalur membutuhkan kode baru.",
+        errorCode: "arrangement_locked",
+      },
+      { status: 403 }
+    );
+  }
+
+  // (d) Rate limit per IP-hash untuk endpoint analyze
   const rateLimit = await checkRateLimit(ipHash, {
     scope: "analyze",
     maxRequests: APP_CONFIG.rateLimit.maxRequests,
@@ -637,36 +775,11 @@ export async function POST(request: Request) {
     );
   }
 
-  // (c) Kunci cache = input dibulatkan + dataset_version + GEMINI_MODEL aktif
-  const geminiModel = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
-  const cacheKey = buildCacheKey(payload, geminiModel);
-
-  // (d) Cache hit: kembalikan hasil TANPA mengurangi kuota kode akses
-  const cached = await getCache<CachedAnalyzeResult>(cacheKey);
-  if (cached) {
-    const responseBody: AnalyzeResponseBody = {
-      alternatives: cached.alternatives,
-      analysis: cached.analysis,
-      cached: true,
-      isFallback: false,
-    };
-    return NextResponse.json(responseBody, { status: 200 });
-  }
-
-  // (e) Cache miss: cek kuota pemakaian kode akses (403 jika habis)
-  const maxCodeUses = parseMaxCodeUses();
-  const currentUses = await getCodeUsage(validCode);
-  if (currentUses >= maxCodeUses) {
-    return NextResponse.json(
-      { error: "Kode akses sudah mencapai batas pemakaian." },
-      { status: 403 }
-    );
-  }
-
-  // Hitung F2 (Pilihan 1 & 2) dan F5 (recommendAlternatives) di server
+  // (e) Hitung F2, F5 (3 gratis), F8 (10 premium + target + tren), & F9 (simulator rentang)
   let pilihan1Summary: ChoicePredictionSummary;
   let pilihan2Summary: ChoicePredictionSummary | null = null;
   let alternatives: AlternativeRecommendation[];
+  let premiumAlternatives: PremiumAlternativeRecommendation[];
 
   if (payload.jalur === "snbt") {
     const target1 = toSnbtTarget(payload.pilihan1)!;
@@ -684,6 +797,13 @@ export async function POST(request: Request) {
     }
 
     alternatives = recommendAlternatives({
+      jalur: "snbt",
+      userInput: payload.snbtInput,
+      pilihan1Kode: payload.pilihan1.kode_prodi,
+      pilihan2Kode: payload.pilihan2?.kode_prodi ?? null,
+    });
+
+    premiumAlternatives = recommendPremiumAlternatives({
       jalur: "snbt",
       userInput: payload.snbtInput,
       pilihan1Kode: payload.pilihan1.kode_prodi,
@@ -719,37 +839,142 @@ export async function POST(request: Request) {
       pilihan1Kode: payload.pilihan1.kode_prodi,
       pilihan2Kode: payload.pilihan2?.kode_prodi ?? null,
     });
+
+    premiumAlternatives = recommendPremiumAlternatives({
+      jalur: "snbp",
+      userInput: payload.snbpProfile,
+      pilihan1HasAlumni: payload.pilihan1HasAlumni,
+      pilihan2HasAlumni: payload.pilihan2HasAlumni,
+      pilihan1Kode: payload.pilihan1.kode_prodi,
+      pilihan2Kode: payload.pilihan2?.kode_prodi ?? null,
+    });
   }
 
-  // Panggil Gemini API (payload anonim + timeout 12 detik)
-  const aiAnalysis = await callGeminiAdvisor({
-    model: geminiModel,
-    jalur: payload.jalur,
-    pilihan1: pilihan1Summary,
-    pilihan2: pilihan2Summary,
-    alternatives,
-  });
+  const combinedRange = calculateCombinedChanceRange(
+    pilihan1Summary.prediction.probability,
+    pilihan2Summary?.prediction.probability ?? null
+  );
+  const simulatorOptions = buildSimulatorOptions(
+    pilihan1Summary.prediction,
+    pilihan2Summary?.prediction ?? null,
+    premiumAlternatives
+  );
 
-  if (aiAnalysis) {
-    // Gemini berhasil: simpan ke cache (24 jam) & kurangi kuota kode
-    await setCache<CachedAnalyzeResult>(
-      cacheKey,
-      { alternatives, analysis: aiAnalysis },
-      CACHE_TTL_SECONDS
-    );
-    await incrementCodeUsage(validCode);
-
+  // (f) Mode `simulate`: tanpa Gemini dan tanpa memotong jatah AI
+  if (payload.mode === "simulate") {
     const responseBody: AnalyzeResponseBody = {
       alternatives,
-      analysis: aiAnalysis,
+      premiumAlternatives,
+      combinedRange,
+      simulatorOptions,
+      analysis: null,
       cached: false,
       isFallback: false,
+      accessMeta: toAccessSummaryClient(verified),
     };
     return NextResponse.json(responseBody, { status: 200 });
   }
 
-  // Gemini gagal / timeout / API key kosong:
-  // gunakan fallback.ts, JANGAN simpan ke cache, JANGAN kurangi kuota kode
+  // (g) Mode `ai`: cek cache kasar terlebih dahulu (cache hit tidak memotong kuota AI)
+  const geminiModel =
+    process.env.GEMINI_MODEL?.trim() || APP_CONFIG.gemini.defaultModel;
+  const fallbackModel =
+    process.env.GEMINI_FALLBACK_MODEL?.trim() ||
+    APP_CONFIG.gemini.defaultFallbackModel;
+  const cacheKey = buildCacheKey(payload, geminiModel);
+
+  const cached = await getCache<CachedAiOnlyResult>(cacheKey);
+  if (cached) {
+    const responseBody: AnalyzeResponseBody = {
+      alternatives,
+      premiumAlternatives,
+      combinedRange,
+      simulatorOptions,
+      analysis: cached.analysis,
+      cached: true,
+      isFallback: false,
+      accessMeta: toAccessSummaryClient(verified),
+    };
+    return NextResponse.json(responseBody, { status: 200 });
+  }
+
+  // (h) Cache miss: pesan kuota AI secara atomik (Lua EVAL)
+  const reservation = await reserveAiCredit(verified);
+  if (!reservation.allowed) {
+    return NextResponse.json(
+      {
+        error: "Kode akses sudah mencapai batas pemakaian.",
+        errorCode: "quota_exhausted",
+      },
+      { status: 403 }
+    );
+  }
+
+  // (i) Cek penghitung kuota harian global Gemini (pengaman free tier)
+  const dailyKey = getTodayUtcKey();
+  const dailyLimit = parseDailyGeminiLimit();
+  const dailyInfo = await getCounterInfo(dailyKey);
+
+  if (dailyInfo.count >= dailyLimit) {
+    await refundAiCredit(verified);
+    const fallbackAnalysis = generateFallbackAnalysis({
+      jalur: payload.jalur,
+      pilihan1: pilihan1Summary,
+      pilihan2: pilihan2Summary,
+      alternatives,
+    });
+    const responseBody: AnalyzeResponseBody = {
+      alternatives,
+      premiumAlternatives,
+      combinedRange,
+      simulatorOptions,
+      analysis: fallbackAnalysis,
+      cached: false,
+      isFallback: true,
+      accessMeta: toAccessSummaryClient(
+        verified,
+        Math.max(0, reservation.aiUsed - 1)
+      ),
+    };
+    return NextResponse.json(responseBody, { status: 200 });
+  }
+
+  // (j) Panggil Gemini API (payload anonim, fallback model saat 429)
+  const aiAnalysis = await callGeminiAdvisor({
+    model: geminiModel,
+    fallbackModel,
+    jalur: payload.jalur,
+    pilihan1: pilihan1Summary,
+    pilihan2: pilihan2Summary,
+    combinedRange,
+    alternatives,
+  });
+
+  if (aiAnalysis) {
+    await Promise.all([
+      incrCounter(dailyKey, 2 * 86_400),
+      setCache<CachedAiOnlyResult>(
+        cacheKey,
+        { analysis: aiAnalysis },
+        CACHE_TTL_SECONDS
+      ),
+    ]);
+
+    const responseBody: AnalyzeResponseBody = {
+      alternatives,
+      premiumAlternatives,
+      combinedRange,
+      simulatorOptions,
+      analysis: aiAnalysis,
+      cached: false,
+      isFallback: false,
+      accessMeta: toAccessSummaryClient(verified, reservation.aiUsed),
+    };
+    return NextResponse.json(responseBody, { status: 200 });
+  }
+
+  // (k) Gemini gagal / timeout / API key kosong: refund jatah AI & gunakan fallback.ts
+  await refundAiCredit(verified);
   const fallbackAnalysis = generateFallbackAnalysis({
     jalur: payload.jalur,
     pilihan1: pilihan1Summary,
@@ -759,9 +984,16 @@ export async function POST(request: Request) {
 
   const responseBody: AnalyzeResponseBody = {
     alternatives,
+    premiumAlternatives,
+    combinedRange,
+    simulatorOptions,
     analysis: fallbackAnalysis,
     cached: false,
     isFallback: true,
+    accessMeta: toAccessSummaryClient(
+      verified,
+      Math.max(0, reservation.aiUsed - 1)
+    ),
   };
   return NextResponse.json(responseBody, { status: 200 });
 }

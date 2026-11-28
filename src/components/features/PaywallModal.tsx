@@ -1,12 +1,20 @@
 "use client";
 
+import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import type { AnalyzeResponseBody } from "@/app/api/analyze/route";
 import { APP_CONFIG } from "@/config/app.config";
 import { copy } from "@/config/copy";
 import { trackMetric } from "@/lib/metrics";
 import {
+  buildWhatsAppOrderUrl,
+  submitAccessOrPromoCode,
+  type PartnerDiscountInfo,
+  type PromoRedeemedInfo,
+} from "@/lib/unlockClient";
+import {
   Button,
+  Callout,
   Input,
   Modal,
   cn,
@@ -20,33 +28,14 @@ export interface PaywallModalProps {
   open: boolean;
   onClose: () => void;
   payload: PredictionFormPayload;
-  onSuccess: (result: AnalyzeResponseBody) => void;
+  onSuccess: (
+    result: AnalyzeResponseBody,
+    activeCode: string,
+    promoBanner?: PromoRedeemedInfo
+  ) => void;
 }
 
-function buildAnalyzeRequestBody(
-  payload: PredictionFormPayload,
-  accessCode: string
-) {
-  if (payload.jalur === "snbt") {
-    return {
-      jalur: "snbt" as const,
-      accessCode,
-      pilihan1Kode: payload.pilihan1.kode_prodi,
-      pilihan2Kode: payload.pilihan2?.kode_prodi ?? null,
-      snbtInput: payload.snbtInput,
-    };
-  }
-
-  return {
-    jalur: "snbp" as const,
-    accessCode,
-    pilihan1Kode: payload.pilihan1.kode_prodi,
-    pilihan2Kode: payload.pilihan2?.kode_prodi ?? null,
-    snbpProfile: payload.snbpProfile,
-    pilihan1HasAlumni: payload.pilihan1HasAlumni,
-    pilihan2HasAlumni: payload.pilihan2HasAlumni,
-  };
-}
+type SelectedPackageKey = "sekali_cek" | "strategi" | "barengan";
 
 function QrisPlaceholder() {
   return (
@@ -59,7 +48,7 @@ function QrisPlaceholder() {
         aria-hidden="true"
         viewBox="0 0 96 96"
         fill="none"
-        className="size-24 text-fg"
+        className="size-20 text-fg"
       >
         <rect
           x="4"
@@ -119,11 +108,15 @@ export function PaywallModal({
   onSuccess,
 }: PaywallModalProps) {
   // Kode akses disimpan HANYA di React state (memori halaman), dilarang ke localStorage/sessionStorage
+  const [selectedPkg, setSelectedPkg] =
+    useState<SelectedPackageKey>("strategi");
   const [accessCode, setAccessCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | undefined>(
     undefined
   );
+  const [partnerDiscount, setPartnerDiscount] =
+    useState<PartnerDiscountInfo | null>(null);
 
   function handleClose() {
     if (submitting) return;
@@ -141,44 +134,35 @@ export function PaywallModal({
 
     setSubmitting(true);
     setErrorMessage(undefined);
+    setPartnerDiscount(null);
 
-    try {
-      const response = await fetch("/api/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(buildAnalyzeRequestBody(payload, trimmed)),
-      });
+    const outcome = await submitAccessOrPromoCode({
+      payload,
+      rawCode: trimmed,
+      mode: "simulate",
+      tryRedeemFirst: true,
+    });
 
-      if (response.status === 401) {
-        setErrorMessage(copy.error.invalidCode);
-        return;
-      }
-      if (response.status === 403) {
-        setErrorMessage(copy.error.codeExhausted);
-        return;
-      }
-      if (response.status === 429) {
-        setErrorMessage(copy.error.rateLimited);
-        return;
-      }
-      if (response.status === 400) {
-        setErrorMessage(copy.error.badRequest);
-        return;
-      }
-      if (!response.ok) {
-        setErrorMessage(copy.error.generic);
-        return;
-      }
+    setSubmitting(false);
 
-      const data = (await response.json()) as AnalyzeResponseBody;
-      setAccessCode("");
-      setErrorMessage(undefined);
-      onSuccess(data);
-    } catch {
-      setErrorMessage(copy.error.network);
-    } finally {
-      setSubmitting(false);
+    if (outcome.kind === "error") {
+      setErrorMessage(outcome.message);
+      return;
     }
+
+    if (outcome.kind === "partner_discount") {
+      trackMetric("klik_promo_redeem");
+      setPartnerDiscount(outcome.discount);
+      return;
+    }
+
+    if (outcome.promoBanner) {
+      trackMetric("klik_promo_redeem");
+    }
+
+    setAccessCode("");
+    setErrorMessage(undefined);
+    onSuccess(outcome.result, outcome.activeCode, outcome.promoBanner);
   }
 
   const isBetaMode = APP_CONFIG.paywall.isBetaMode;
@@ -186,11 +170,14 @@ export function PaywallModal({
     ? copy.paywall.beta.modalTitle
     : copy.paywall.modalTitle;
 
+  const activePkgItem =
+    copy.packages.items.find((p) => p.key === selectedPkg) ??
+    copy.packages.items[1];
+
   return (
     <Modal open={open} onClose={handleClose} title={modalTitle}>
       <div className="space-y-4">
         {isBetaMode ? (
-          /* Mode Beta Gratis: kuesioner 1 menit untuk kode akses gratis */
           <div className="space-y-3">
             <p className="text-sm leading-relaxed text-fg-muted">
               {copy.paywall.beta.intro}
@@ -212,8 +199,48 @@ export function PaywallModal({
             </a>
           </div>
         ) : (
-          /* Mode Berbayar (QRIS + konfirmasi WhatsApp Admin) — aktif saat isBetaMode: false */
           <>
+            <p className="text-xs leading-relaxed font-medium text-fg-muted">
+              {copy.packages.subtitle}
+            </p>
+
+            {/* Pilihan 3 Paket */}
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              {copy.packages.items.map((pkg) => {
+                const isSelected = pkg.key === selectedPkg;
+                return (
+                  <button
+                    key={pkg.key}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => setSelectedPkg(pkg.key)}
+                    className={cn(
+                      "flex flex-col justify-between gap-2 rounded-control border-2 p-3 text-left transition-all",
+                      focusRing,
+                      isSelected
+                        ? "border-line bg-accent-yellow shadow-pill"
+                        : "border-line bg-surface-warm hover:bg-surface-muted"
+                    )}
+                  >
+                    <div className="space-y-1">
+                      <span className="inline-block rounded-full border border-line bg-surface px-2 py-0.5 text-[10px] font-bold text-fg">
+                        {pkg.badge}
+                      </span>
+                      <p className="font-display text-sm font-bold text-fg">
+                        {pkg.name}
+                      </p>
+                      <p className="font-display text-lg font-bold text-brand">
+                        {pkg.priceLabel}
+                      </p>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-fg-muted">
+                      {pkg.description}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+
             <div className="space-y-2.5">
               <p className="text-sm font-medium text-fg">
                 {copy.paywall.step1}
@@ -221,12 +248,36 @@ export function PaywallModal({
               <QrisPlaceholder />
             </div>
 
+            <Callout tone="info" title={copy.packages.deliveryTitle}>
+              <p>{copy.packages.deliveryNotice}</p>
+              <p className="mt-1 text-xs">
+                <strong>{copy.packages.deliveryEstimateLabel}</strong>{" "}
+                {APP_CONFIG.seller.deliveryEstimate} •{" "}
+                <strong>{copy.packages.serviceHoursLabel}</strong>{" "}
+                {APP_CONFIG.seller.serviceHours}
+              </p>
+              <Link
+                href="/syarat"
+                onClick={() => trackMetric("klik_syarat")}
+                className={cn(
+                  "mt-1.5 inline-flex font-bold text-brand underline",
+                  focusRing
+                )}
+              >
+                {copy.packages.syaratLinkLabel}
+              </Link>
+            </Callout>
+
             <div className="space-y-2">
               <p className="text-sm font-medium text-fg">
                 {copy.paywall.step2}
               </p>
               <a
-                href={APP_CONFIG.externalLinks.whatsappAdminUrl}
+                href={buildWhatsAppOrderUrl({
+                  packageName: activePkgItem.name,
+                  priceLabel: activePkgItem.priceLabel,
+                  partnerPromoCode: partnerDiscount?.promoCode,
+                })}
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={() => trackMetric("klik_wa")}
@@ -236,13 +287,13 @@ export function PaywallModal({
                   focusRing
                 )}
               >
-                {copy.paywall.whatsappButton}
+                {copy.paywall.whatsappButton} ({activePkgItem.name})
               </a>
             </div>
           </>
         )}
 
-        {/* Form Kode Akses (aktif di mode Beta maupun mode Berbayar) */}
+        {/* Form Kode Akses / Kode Promo */}
         <form
           onSubmit={handleSubmit}
           noValidate
@@ -267,6 +318,28 @@ export function PaywallModal({
             disabled={submitting}
             required
           />
+
+          {partnerDiscount && (
+            <div className="space-y-1.5 rounded-control border-2 border-line bg-surface-warm p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <strong className="font-bold text-fg">
+                  {copy.premium.partnerDiscountTitle(
+                    partnerDiscount.partnerName
+                  )}
+                </strong>
+                <span className="rounded-full border border-line bg-surface px-2 py-0.5 text-[10px] font-bold">
+                  {copy.premium.partnerBadge}
+                </span>
+              </div>
+              <p className="text-fg-muted">
+                {copy.premium.partnerDiscountBody(
+                  partnerDiscount.discountPriceIdr,
+                  partnerDiscount.promoCode
+                )}
+              </p>
+            </div>
+          )}
+
           <Button
             type="submit"
             size="lg"
