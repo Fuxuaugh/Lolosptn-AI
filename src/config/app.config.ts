@@ -158,7 +158,7 @@ export const APP_CONFIG = {
 
   /** Mode paywall: set `isBetaMode: false` saat QRIS berbayar siap diaktifkan (setelah isi data penjual) */
   paywall: {
-    isBetaMode: true,
+    isBetaMode: false,
   },
 
   /** Identitas penjual & estimasi pengiriman manual (isi sebelum menerima pembayaran) */
